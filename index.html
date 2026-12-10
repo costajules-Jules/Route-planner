@@ -1,0 +1,650 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Route Weather Planner</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@600;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: practical trip-briefing tool, calm and exact
+   IDEA: a road at night - asphalt ground, yellow centre-line accents
+   PICTURE: the map with the route coloured by conditions, plus a lane strip along the trip
+   COLOUR and TYPE: asphalt greys, road-marking yellow, sky colours for light/rain; Barlow (road-sign lettering)
+   LAYOUT: header, map + control panel, then the report band */
+:root{color-scheme:dark;--bg:#15181c;--panel:#1e2228;--line:#2e343c;--ink:#eef0f2;--muted:#9aa3ad;--acc:#f2c200;--lane:#262b32;--bad:#ff6b5a}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Barlow,system-ui,sans-serif;overflow-x:clip}
+h1,h2{font-family:"Barlow Condensed",Barlow,sans-serif;font-weight:700;letter-spacing:.01em;margin:0}
+button,select,input{font:inherit;color:var(--ink)}
+html,body{height:100%}
+button{background:#2b3138;border:1px solid #3a414a;border-radius:8px;padding:9px 14px;min-height:42px;cursor:pointer}
+button:hover{border-color:var(--acc)}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+button.on{background:var(--acc);color:#15181c;border-color:var(--acc);font-weight:600}
+input,select{background:#14171b;border:1px solid #3a414a;border-radius:8px;padding:9px 10px;min-height:42px;font-size:16px}
+.leaflet-container button,.leaflet-container input,.leaflet-container select{all:revert}
+.leaflet-container{font:13px Barlow,system-ui,sans-serif}
+.leaflet-control-layers{color:#222}
+</style>
+</head>
+<body>
+
+<style>
+header{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;padding:12px max(2vw,14px);background:#101317;position:relative}
+header::after{content:"";position:absolute;left:0;right:0;bottom:0;height:4px;background:repeating-linear-gradient(90deg,var(--acc) 0 36px,transparent 36px 64px)}
+header h1{font-size:30px;line-height:1.05;margin-right:auto}
+header h1 small{display:block;font:500 14px Barlow,sans-serif;color:var(--muted)}
+#status{flex:1 1 260px;color:var(--muted);font-size:15px}#status.bad{color:var(--bad)}
+#quitBtn{background:#b3261e;border-color:#b3261e;font-weight:600}
+</style>
+<header>
+  <h1>Route Weather Planner<small>Weather, daylight and sun glare along your route, at the time you'll be there</small></h1>
+  <div id="status">Click the map to set START, then END (or type a place name).</div>
+  <button id="fsBtn" type="button">[ ] Full screen</button>
+  <button id="quitBtn" type="button">QUIT</button>
+</header>
+
+<style>
+.app{display:grid;grid-template-columns:290px minmax(0,1fr) 360px}
+@media(min-width:981px){body{height:100vh;display:flex;flex-direction:column;overflow:hidden}header{flex:none}.app{flex:1 1 0;min-height:0}}
+.sum,.panel{background:var(--panel);padding:14px 16px;overflow:auto}
+.sum{border-right:1px solid var(--line)}
+.panel{border-left:1px solid var(--line);display:flex;flex-direction:column;gap:14px}
+.sum h2{font-size:24px;margin:0 0 8px}
+.sumt th,.sumt td{white-space:normal;vertical-align:top;padding:8px 4px}
+.sumt th{width:46%;font-size:13px}
+.sumt td{font:700 18px/1.2 "Barlow Condensed",sans-serif;text-align:right}
+.sumt tr.ttl td{font-size:20px;color:var(--acc)}
+.mid{display:flex;flex-direction:column;min-height:0}
+.mapwrap{position:relative;flex:1;min-height:0}
+#map{position:absolute;inset:0;background:#0e1013}
+.pbar{display:flex;flex-wrap:wrap;gap:6px;padding:8px;background:#101317;border-top:1px solid var(--line)}
+.pbar button{flex:1 1 140px}
+.drawer{position:absolute;left:0;right:0;bottom:0;max-height:62%;overflow:auto;z-index:1100;background:#181b20;border-top:3px solid var(--acc);padding:12px 16px 16px}
+.drawer[hidden]{display:none}
+.dh{display:flex;align-items:center;gap:10px;margin-bottom:10px}
+.dh h2{font-size:22px;margin-right:auto}
+.dh button{min-height:36px;padding:5px 12px}
+.grp{display:flex;flex-direction:column;gap:6px}
+.grp>label,.lbl{font-size:13px;color:var(--muted)}
+.row{display:flex;gap:6px;flex-wrap:wrap}.row>input{flex:1 1 150px}
+.pin{width:30px;height:30px;border-radius:50%;display:grid;place-items:center;font:700 15px Barlow,sans-serif;border:3px solid #fff;box-shadow:0 2px 6px #0009}
+.pinA{background:#2e9d5b;color:#fff}.pinB{background:#c62828;color:#fff}
+#depLbl{font:700 22px "Barlow Condensed",sans-serif;color:var(--acc)}
+input[type=range]{width:100%;padding:0;accent-color:var(--acc)}
+.live{background:#14171b;border:1px solid #3a414a;border-radius:8px;padding:10px;font-size:14px;color:var(--muted);display:flex;flex-direction:column;gap:4px}
+.lvr{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-bottom:4px}
+.lv b{display:block;font:700 22px/1.1 "Barlow Condensed",sans-serif;color:var(--ink);white-space:nowrap}.lv span{font-size:12px}
+.live .warn{color:var(--acc)}
+#alts button{flex:1 1 100%;text-align:left;font-size:15px}
+.chk{display:flex;align-items:center;gap:8px;font-size:15px}.chk input{min-height:0;width:20px;height:20px}
+.fig{position:relative;min-height:250px;background:var(--panel);border:1px solid var(--line);border-radius:10px}
+.fig>canvas{position:absolute;inset:0;width:100%;height:100%}
+#tip{position:absolute;pointer-events:none;background:#0d0f12f0;border:1px solid var(--acc);border-radius:8px;padding:8px 10px;font-size:13px;line-height:1.4;max-width:280px;display:none;z-index:5}
+.key{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px;color:var(--muted);margin-top:8px}
+.key i{display:inline-block;width:14px;height:10px;border-radius:2px;margin-right:5px;vertical-align:middle}
+#best{display:flex;align-items:flex-end;gap:1px;height:130px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 8px 4px;cursor:pointer}
+#best div{flex:1 1 0;border-radius:2px 2px 0 0;min-height:3px}
+#best div.cur{outline:2px solid #fff;outline-offset:1px}
+#bestAx{display:flex;justify-content:space-between;font-size:12px;color:var(--muted);padding:2px 8px}
+#bestTxt{margin:8px 0 0;font-size:15px}
+.ev{display:grid;grid-template-columns:14px 140px 120px minmax(0,1fr);gap:4px 12px;align-items:center;padding:9px 6px;border-bottom:1px solid var(--line);cursor:pointer}
+.ev:hover{background:#ffffff08}.ev i{width:12px;height:12px;border-radius:50%}
+.ev .k,.ev .t{white-space:nowrap;font-variant-numeric:tabular-nums}.ev .t{color:var(--muted)}
+.ev small{color:var(--muted);display:block}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{padding:7px 8px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
+th{color:var(--muted);font-weight:500}td.n{text-align:right;font-variant-numeric:tabular-nums}
+.note{font-size:13px;color:var(--muted)}
+#quitMsg{position:fixed;inset:0;background:#000d;display:grid;place-items:center;z-index:9999;font:700 30px "Barlow Condensed",sans-serif;text-align:center;padding:20px}
+#quitMsg[hidden]{display:none}
+#quitMsg small{display:block;font:400 16px Barlow,sans-serif;color:var(--muted)}
+@media(max-width:1200px){.app{grid-template-columns:260px minmax(0,1fr) 320px}}
+@media(max-width:980px){.app{display:flex;flex-direction:column;height:auto}.mid{order:1}.mapwrap{height:62vh;flex:none}.sum{order:2;border:0;border-top:1px solid var(--line)}.panel{order:3;border:0;border-top:1px solid var(--line)}.drawer{max-height:80%}}
+@media(max-width:600px){.ev{grid-template-columns:14px 1fr}.ev .k,.ev .t{grid-column:2}}
+@media print{body{background:#fff;color:#000;height:auto;overflow:visible;display:block}header,.panel,.pbar,.dh button,#best,#bestAx,#quitBtn{display:none!important}.app{display:block;height:auto}.mapwrap{height:420px}.drawer,.drawer[hidden]{display:block!important;position:static;max-height:none;background:#fff;box-shadow:none;border-top:1px solid #999}.fig{background:#fff;border-color:#bbb}th,.note{color:#444}.sumt td{color:#000}}
+</style>
+<main class="app">
+  <aside class="sum">
+    <h2>Trip summary</h2>
+    <table class="sumt"><tbody id="tiles"><tr><td colspan="2" class="note" style="text-align:left;font:13px Barlow,sans-serif">Plan a route to see the summary.</td></tr></tbody></table>
+  </aside>
+
+  <div class="mid">
+    <div class="mapwrap">
+      <div id="map"></div>
+
+      <section class="drawer" id="pStrip" hidden>
+        <div class="dh"><h2>Along the route</h2><button type="button" data-close>[x] Close</button></div>
+        <div class="fig" id="stripBox"><canvas id="strip"></canvas><div id="tip"></div></div>
+        <div class="key">
+          <span><i style="background:#ffe082"></i>Day</span><span><i style="background:#ffa94d"></i>Low sun</span><span><i style="background:#8e7cc3"></i>Twilight</span><span><i style="background:#1f2547;border:1px solid #555"></i>Dark</span>
+          <span><i style="background:#ff5a36"></i>Glare</span><span><i style="background:#9cc3ff"></i>Light rain</span><span><i style="background:#1746c9"></i>Heavy rain</span><span><i style="background:#d81b60"></i>Storm</span>
+          <span><i style="background:#cfd8dc"></i>Fog</span><span><i style="background:#ffb300"></i>Gusts 60+ km/h</span><span><i style="background:#555"></i>No forecast</span>
+        </div>
+      </section>
+
+      <section class="drawer" id="pBest" hidden>
+        <div class="dh"><h2>Best time to leave (next 48 hours)</h2><button type="button" data-close>[x] Close</button></div>
+        <div id="best"></div><div id="bestAx"></div>
+        <p id="bestTxt" class="note">Taller green bars mean an easier trip: less rain, glare, fog, wind and night driving. Click a bar to leave at that time.</p>
+      </section>
+
+      <section class="drawer" id="pEvents" hidden>
+        <div class="dh"><h2>What to expect</h2><button type="button" data-close>[x] Close</button></div>
+        <div id="events"><p class="note">No route planned yet.</p></div>
+      </section>
+
+      <section class="drawer" id="pTable" hidden>
+        <div class="dh"><h2>Forecast points</h2><button type="button" data-close>[x] Close</button></div>
+        <div class="scroll"><table><thead><tr><th>Km</th><th>Time</th><th>Road</th><th>Sky</th><th>Temp</th><th>Rain</th><th>Wind</th><th>Light</th></tr></thead><tbody id="tbody"></tbody></table></div>
+        <p class="note">Routing: OSRM public server. Weather and forecast: Open-Meteo. Place names: OpenStreetMap Nominatim. Sun positions are calculated on this page. The forecast covers about 4 days ahead.</p>
+      </section>
+    </div>
+    <nav class="pbar" id="pbar">
+      <button type="button" data-p="pStrip">Along the route</button>
+      <button type="button" data-p="pEvents">What to expect</button>
+      <button type="button" data-p="pBest">Best time to leave</button>
+      <button type="button" data-p="pTable">Forecast points</button>
+    </nav>
+  </div>
+
+  <aside class="panel">
+    <div class="grp">
+      <label for="qA">Start</label>
+      <div class="row"><input id="qA" placeholder="Town or address, or click the map"><button id="findA" type="button">Find</button><button id="locA" type="button">My location</button></div>
+    </div>
+    <div class="grp">
+      <label for="qB">End</label>
+      <div class="row"><input id="qB" placeholder="Town or address, or click the map"><button id="findB" type="button">Find</button></div>
+    </div>
+    <div class="grp">
+      <span class="lbl">Map click sets</span>
+      <div class="row"><button id="modeA" type="button" class="on">START</button><button id="modeB" type="button">END</button><button id="swap" type="button">Swap</button><button id="clear" type="button">Clear</button></div>
+    </div>
+    <div class="grp">
+      <label for="dep">Departure</label>
+      <div id="depLbl">-</div>
+      <input id="dep" type="range" min="0" max="96" step="1" value="0">
+      <div class="row"><input id="depDt" type="datetime-local"><button id="nowBtn" type="button">Now</button></div>
+    </div>
+    <div class="grp">
+      <label for="pace">Driving pace</label>
+      <select id="pace"><option value="1">Router estimate</option><option value="1.1" selected>Relaxed (+10%)</option><option value="1.2">Slow (+20%)</option><option value="1.35">Towing / truck (+35%)</option></select>
+      <label class="chk"><input id="breaks" type="checkbox" checked> 15 min break every 2 hours</label>
+    </div>
+    <div class="grp">
+      <label for="layer">Colour the route by</label>
+      <select id="layer"><option value="0">Daylight</option><option value="2">Rain</option><option value="1">Sun glare</option><option value="4">Wind gusts</option><option value="5">Temperature</option></select>
+    </div>
+    <div class="grp">
+      <label for="gpsSrc">GPS</label>
+      <div class="row"><select id="gpsSrc"><option value="off">Off</option><option value="dev">Phone / tablet built-in GPS</option><option value="usb">USB GPS (NMEA serial)</option></select><select id="baud" title="USB GPS baud rate"><option>4800</option><option selected>9600</option><option>19200</option><option>38400</option><option>57600</option><option>115200</option></select></div>
+      <div class="row"><button id="gpsGo" type="button">Start GPS</button><button id="gpsHere" type="button">Start here, now</button></div>
+      <label class="chk"><input id="follow" type="checkbox" checked> Map follows my position</label>
+      <label class="chk"><input id="alerts" type="checkbox" checked> Speak alerts 20 km ahead</label>
+      <div id="live" class="live">GPS off</div>
+    </div>
+    <div class="grp">
+      <label for="voice">Narrator</label>
+      <select id="voice"><option value="">Default voice</option></select>
+      <div class="row"><input id="rate" type="range" min="0.7" max="1.3" step="0.05" value="0.95" title="Speaking speed"><button id="vTest" type="button">Test voice</button></div>
+    </div>
+    <div class="grp"><span class="lbl">Routes</span><div id="alts" class="row"><span class="lbl">None yet</span></div></div>
+    <div class="row"><button id="speak" type="button">Speak briefing</button><button id="hush" type="button">Stop speaking</button><button id="saveTxt" type="button">Save brief (.txt)</button><button id="copy" type="button">Copy report</button><button id="print" type="button">Print / PDF</button></div>
+  </aside>
+</main>
+<div id="quitMsg" hidden>Stopped<small>All requests, timers and speech are stopped (and the local server, if you started it with the batch file). Reload the page to start again.</small></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+{
+const $=id=>document.getElementById(id);
+const rad=Math.PI/180,HALF=1800000;
+const S={A:null,B:null,mA:null,mB:null,mode:'A',names:{A:'',B:''},routes:[],sel:0,ctrls:new Set(),timers:new Set(),stopped:false,base:0,v:0,dep:0,pace:1.1,breaks:true,planId:0,hx:null,raf:0};
+const HV='temperature_2m,dew_point_2m,precipitation,precipitation_probability,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m,visibility,cape,cloud_cover';
+const DAYS=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+const WC={0:'Clear',1:'Mostly clear',2:'Partly cloudy',3:'Overcast',45:'Fog',48:'Fog',51:'Light drizzle',53:'Drizzle',55:'Heavy drizzle',56:'Freezing drizzle',57:'Freezing drizzle',61:'Light rain',63:'Rain',65:'Heavy rain',66:'Freezing rain',67:'Freezing rain',71:'Light snow',73:'Snow',75:'Heavy snow',77:'Snow grains',80:'Showers',81:'Showers',82:'Heavy showers',85:'Snow showers',86:'Snow showers',95:'Thunderstorm',96:'Storm with hail',99:'Storm with hail'};
+
+/* ---------- helpers ---------- */
+const pad=n=>String(n).padStart(2,'0');
+function tFmt(t,day){const d=new Date(t);const s=pad(d.getHours())+':'+pad(d.getMinutes());if(!day)return s;return (d.toDateString()===new Date().toDateString()?'Today':DAYS[d.getDay()])+' '+s;}
+function durFmt(s){const m=Math.round(s/60);return Math.floor(m/60)+'h '+pad(m%60);}
+function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function later(fn,ms){const id=setTimeout(()=>{S.timers.delete(id);fn();},ms);S.timers.add(id);return id;}
+function status(m,bad){const e=$('status');e.textContent=m;e.className=bad?'bad':'';}
+async function getJSON(url){if(S.stopped)throw new Error('stopped');const c=new AbortController();S.ctrls.add(c);try{const r=await fetch(url,{signal:c.signal});if(!r.ok)throw new Error('server said '+r.status);return await r.json();}finally{S.ctrls.delete(c);}}
+function bearing(a,b){const p1=a.lat*rad,p2=b.lat*rad,dl=(b.lon-a.lon)*rad;const y=Math.sin(dl)*Math.cos(p2),x=Math.cos(p1)*Math.sin(p2)-Math.sin(p1)*Math.cos(p2)*Math.cos(dl);return (Math.atan2(y,x)/rad+360)%360;}
+function angDiff(a,b){const d=Math.abs(a-b)%360;return d>180?360-d:d;}
+const dirName=d=>['N','NE','E','SE','S','SW','W','NW'][Math.round(d/45)%8];
+function dayStart(t){const d=new Date(t);d.setHours(0,0,0,0);return d.getTime();}
+function niceStep(total,n){const raw=Math.max(total,1)/n,p=Math.pow(10,Math.floor(Math.log10(raw))),m=raw/p;return (m<1.5?1:m<3.5?2:m<7.5?5:10)*p;}
+
+/* ---------- sun position (SunCalc-style) ---------- */
+const OB=rad*23.4397;
+function sunPos(t,lat,lon){
+  const d=t/86400000-0.5+2440588-2451545,M=rad*(357.5291+0.98560028*d);
+  const C=rad*(1.9148*Math.sin(M)+0.02*Math.sin(2*M)+0.0003*Math.sin(3*M)),Lg=M+C+rad*102.9372+Math.PI;
+  const dec=Math.asin(Math.sin(OB)*Math.sin(Lg)),ra=Math.atan2(Math.sin(Lg)*Math.cos(OB),Math.cos(Lg));
+  const H=rad*(280.16+360.9856235*d)+rad*lon-ra,phi=rad*lat;
+  const alt=Math.asin(Math.sin(phi)*Math.sin(dec)+Math.cos(phi)*Math.cos(dec)*Math.cos(H));
+  const az=Math.atan2(Math.sin(H),Math.cos(H)*Math.sin(phi)-Math.tan(dec)*Math.cos(phi));
+  return {alt:alt/rad,az:(az/rad+180+360)%360};
+}
+function sunCross(lat,lon,t0,t1,th,down){let pa=sunPos(t0,lat,lon).alt;for(let t=t0+300000;t<=t1;t+=300000){const pb=sunPos(t,lat,lon).alt;if(down?(pa>=th&&pb<th):(pa<th&&pb>=th)){let lo=t-300000,hi=t;for(let k=0;k<12;k++){const m=(lo+hi)/2,am=sunPos(m,lat,lon).alt;if(down?am>=th:am<th)lo=m;else hi=m;}return hi;}pa=pb;}return null;}
+
+/* ---------- map ---------- */
+const map=L.map('map').setView([-29,25],6);
+const BASE={
+  'Street map (OpenStreetMap)':L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; OpenStreetMap contributors'}),
+  'Street map (Esri)':L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',{maxZoom:19,attribution:'Tiles &copy; Esri'}),
+  'Satellite (Esri)':L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{maxZoom:19,attribution:'Tiles &copy; Esri'}),
+  'Terrain (OpenTopoMap)':L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png',{maxZoom:17,attribution:'&copy; OpenStreetMap contributors, SRTM | &copy; OpenTopoMap'})};
+let baseName='Street map (OpenStreetMap)';try{const b=localStorage.getItem('routeWeatherPlannerMap');if(b&&BASE[b])baseName=b;}catch(e){}
+BASE[baseName].addTo(map);L.control.layers(BASE,null,{position:'topright'}).addTo(map);
+map.on('baselayerchange',e=>{try{localStorage.setItem('routeWeatherPlannerMap',e.name);}catch(err){}});
+const lay=L.layerGroup().addTo(map);
+let hov=null;
+const pin=k=>L.divIcon({className:'',html:'<div class="pin pin'+k+'">'+k+'</div>',iconSize:[30,30],iconAnchor:[15,15]});
+
+function setMode(k){S.mode=k;$('modeA').classList.toggle('on',k==='A');$('modeB').classList.toggle('on',k==='B');}
+function setPt(k,ll,name){
+  ll={lat:+ll.lat,lng:+ll.lng};S[k]=ll;
+  if(!S['m'+k]){const m=L.marker([ll.lat,ll.lng],{icon:pin(k),draggable:true}).addTo(map);m.on('dragend',e=>setPt(k,e.target.getLatLng()));S['m'+k]=m;}
+  else S['m'+k].setLatLng([ll.lat,ll.lng]);
+  S.names[k]=name||'';$('q'+k).value=name||(ll.lat.toFixed(4)+', '+ll.lng.toFixed(4));
+  if(!name)revName(k,ll);
+  save();if(S.A&&S.B)planSoon();
+}
+async function revName(k,ll){try{const j=await getJSON('https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=12&lat='+ll.lat+'&lon='+ll.lng);const a=j.address||{};const n=a.town||a.city||a.village||a.suburb||a.hamlet||a.county||(j.display_name||'').split(',')[0];if(n&&S[k]&&S[k].lat===ll.lat){S.names[k]=n;$('q'+k).value=n;save();}}catch(e){}}
+async function search(k){const q=$('q'+k).value.trim();if(!q)return;status('Looking up "'+q+'"...');try{const j=await getJSON('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q='+encodeURIComponent(q));if(!j.length)return status('Could not find "'+q+'".',true);const r=j[0];setPt(k,{lat:+r.lat,lng:+r.lon},r.display_name.split(',')[0]);map.setView([+r.lat,+r.lon],Math.max(map.getZoom(),9));if(k==='A')setMode('B');if(!(S.A&&S.B))status('Now set the '+(S.A?'END':'START')+' point.');}catch(e){status('Search failed: '+e.message,true);}}
+map.on('click',e=>{if(S.stopped)return;const k=S.mode;setPt(k,e.latlng);if(k==='A'){setMode('B');if(!S.B)status('Now click the END point.');}});
+
+/* ---------- route ---------- */
+function prepRoute(r){
+  const leg=r.legs[0],ad=leg.annotation.distance,at=leg.annotation.duration,cd=[0],ct=[0];
+  for(let i=0;i<ad.length;i++){cd.push(cd[i]+ad[i]/1000);ct.push(ct[i]+at[i]);}
+  const steps=[];let k=0;for(const s of leg.steps){steps.push({km:k,label:s.ref||s.name||''});k+=s.distance/1000;}
+  return {c:r.geometry.coordinates,cd,ct,km:cd[cd.length-1],sec:ct[ct.length-1],steps,via:leg.summary||''};
+}
+function idxAt(R,km){const cd=R.cd;let lo=0,hi=cd.length-1;while(hi-lo>1){const m=(lo+hi)>>1;if(cd[m]<=km)lo=m;else hi=m;}return lo;}
+function at(R,km){km=Math.max(0,Math.min(R.km,km));const lo=idxAt(R,km),hi=Math.min(lo+1,R.cd.length-1);const seg=(R.cd[hi]-R.cd[lo])||1e-9,f=Math.min(1,(km-R.cd[lo])/seg),a=R.c[lo],b=R.c[hi];return {lat:a[1]+(b[1]-a[1])*f,lon:a[0]+(b[0]-a[0])*f,ts:R.ct[lo]+(R.ct[hi]-R.ct[lo])*f};}
+function roadAt(R,km){let l='';for(const s of R.steps){if(s.km<=km){if(s.label)l=s.label;}else break;}return l;}
+function slice(R,a,b){const out=[],pa=at(R,a);out.push([pa.lat,pa.lon]);for(let i=idxAt(R,a)+1;i<R.cd.length&&R.cd[i]<b;i++)out.push([R.c[i][1],R.c[i][0]]);const pb=at(R,b);out.push([pb.lat,pb.lon]);return out;}
+function buildGrids(R){
+  const fs=Math.max(1,R.km/800);R.fine=[];
+  for(let k=0;;k+=fs){const kk=Math.min(k,R.km),p=at(R,kk);p.km=kk;p.hd=bearing(at(R,kk-0.6),at(R,kk+0.6));p.road=roadAt(R,kk);R.fine.push(p);if(kk>=R.km)break;}
+  R.cs=Math.max(10,R.km/50);R.coarse=[];
+  for(let k=0;;k+=R.cs){const kk=Math.min(k,R.km),p=at(R,kk);p.km=kk;R.coarse.push(p);if(kk>=R.km)break;}
+}
+function planSoon(){clearTimeout(S.pt);S.timers.delete(S.pt);S.pt=later(plan,350);}
+async function plan(){
+  if(!S.A||!S.B||S.stopped)return;const id=++S.planId;status('Finding the route...');
+  try{
+    const u='https://router.project-osrm.org/route/v1/driving/'+S.A.lng+','+S.A.lat+';'+S.B.lng+','+S.B.lat+'?overview=full&geometries=geojson&annotations=duration,distance&steps=true&alternatives=true';
+    const j=await getJSON(u);if(id!==S.planId)return;
+    if(j.code!=='Ok'||!j.routes||!j.routes.length)throw new Error('no road route between those points');
+    S.routes=j.routes.slice(0,3).map(prepRoute);S.routes.forEach(buildGrids);
+    map.fitBounds(L.latLngBounds(S.routes[0].c.map(x=>[x[1],x[0]])),{padding:[30,30]});
+    await useRoute(0,id);
+  }catch(e){if(!S.stopped&&e.name!=='AbortError')status('Could not plan the route: '+e.message,true);}
+}
+async function useRoute(i,id){
+  S.sel=i;const R=S.routes[i];renderAlts();colourRoute(R);
+  const key=R.coarse.map(p=>p.lat.toFixed(2)+','+p.lon.toFixed(2)).join(';');
+  if(!(R.wx&&R.wxKey===key&&Date.now()-R.wxAt<1800000)){
+    status('Getting forecasts for '+R.coarse.length+' points along the route...');
+    const u='https://api.open-meteo.com/v1/forecast?latitude='+R.coarse.map(p=>p.lat.toFixed(3)).join(',')+'&longitude='+R.coarse.map(p=>p.lon.toFixed(3)).join(',')+'&hourly='+HV+'&timeformat=unixtime&timezone=GMT&forecast_days=4&wind_speed_unit=kmh';
+    let j=await getJSON(u);if(id!=null&&id!==S.planId)return;if(!Array.isArray(j))j=[j];
+    R.wx=j.map(x=>x.hourly);R.wxKey=key;R.wxAt=Date.now();
+  }
+  scanBest(R);compute();G.ann={};if(G.fix)renderLive();
+  status('Ready:'+Math.round(R.km)+' km. Drag the departure slider to see how the trip changes.');
+}
+function selectRoute(i){useRoute(i).catch(e=>{if(!S.stopped)status('Could not load that route: '+e.message,true);});}
+function renderAlts(){$('alts').innerHTML=S.routes.map((r,i)=>'<button type="button" data-i="'+i+'" class="'+(i===S.sel?'on':'')+'">Route '+(i+1)+': '+Math.round(r.km)+' km, '+durFmt(r.sec*S.pace)+(r.via?' via '+esc(r.via):'')+'</button>').join('')||'<span class="lbl">None yet</span>';}
+
+/* ---------- evaluation ---------- */
+function elapsed(ts){const d=ts*S.pace;return d+(S.breaks?Math.floor(d/7200)*900:0);}
+function wxAt(R,ci,t){const h=R.wx&&R.wx[ci];if(!h||!h.time)return null;const i=Math.round((t/1000-h.time[0])/3600);if(i<0||i>=h.time.length)return null;const g=k=>h[k]?h[k][i]:null;if(g('temperature_2m')==null)return null;
+  return {T:g('temperature_2m'),dew:g('dew_point_2m'),pr:g('precipitation')||0,pp:g('precipitation_probability')||0,code:g('weather_code'),ws:g('wind_speed_10m')||0,wd:g('wind_direction_10m')||0,wg:g('wind_gusts_10m')||0,vis:g('visibility'),cape:g('cape')||0,cc:g('cloud_cover')||0};}
+function evalPt(R,p,dep){
+  const t=dep+elapsed(p.ts)*1000,sun=sunPos(t,p.lat,p.lon),ci=Math.min(R.coarse.length-1,Math.round(p.km/R.cs)),w=wxAt(R,ci,t);
+  const o={t,alt:sun.alt,az:sun.az,w,rain:0,fog:false,wind:0,head:0,cross:0};
+  o.light=sun.alt>=6?0:sun.alt>=0?1:sun.alt>=-6?2:3;
+  o.glare=sun.alt>0&&sun.alt<20&&angDiff(sun.az,p.hd)<25&&!(w&&w.cc>85);
+  if(w){o.rain=(w.code>=95||(w.cape>=1000&&w.pp>=40&&w.pr>=0.5))?4:w.pr>=4?3:w.pr>=1?2:(w.pr>=0.1||w.pp>=40)?1:0;
+    o.fog=(w.vis!=null&&w.vis<1000)||w.code===45||w.code===48;
+    o.wind=w.wg>=80?3:w.wg>=60?2:w.wg>=40?1:0;
+    const r=(w.wd-p.hd)*rad;o.head=w.ws*Math.cos(r);o.cross=Math.abs(w.wg*Math.sin(r));}
+  return o;
+}
+function pen(e){let s=[0,0,0.6,1.5][e.light];if(e.glare)s+=2.5;s+=[0,0.8,2,3.5,5][e.rain];if(e.fog)s+=3;s+=[0,0.3,1.5,3][e.wind];if(e.w.T<=2)s+=1.5;return s;}
+function scanBest(R){const sub=Math.max(1,Math.floor(R.fine.length/150));R.best=[];for(let v=0;v<=96;v++){const dep=S.base+v*HALF;let sc=0,n=0,ok=!!R.wx;for(let i=0;ok&&i<R.fine.length;i+=sub){const e=evalPt(R,R.fine[i],dep);if(!e.w){ok=false;break;}sc+=pen(e);n++;}R.best.push(ok&&n?sc/n:null);}}
+function compute(){const R=S.routes[S.sel];if(!R||!R.fine||S.stopped)return;R.ev=R.fine.map(p=>evalPt(R,p,S.dep));R.events=findEvents(R);renderSummary(R);drawStrip();colourRoute(R);renderEvents(R);renderTable(R);renderBest(R);}
+function computeSoon(){if(S.raf)return;S.raf=requestAnimationFrame(()=>{S.raf=0;compute();});}
+
+/* ---------- colours ---------- */
+const tCol=T=>'hsl('+Math.round(230-230*Math.max(0,Math.min(1,(Math.round(T)+5)/45)))+',75%,55%)';
+const LANES=[
+ ['Light',e=>['#ffe082','#ffa94d','#8e7cc3','#1f2547'][e.light]],
+ ['Sun glare',e=>e.glare?'#ff5a36':null],
+ ['Rain',e=>e.w?[null,'#9cc3ff','#4a8dff','#1746c9','#d81b60'][e.rain]:'#555'],
+ ['Fog',e=>e.w?(e.fog?'#cfd8dc':null):'#555'],
+ ['Wind gusts',e=>e.w?[null,'#b5d36b','#ffb300','#e53935'][e.wind]:'#555'],
+ ['Temperature',e=>e.w?tCol(e.w.T):'#555']];
+
+/* ---------- events ---------- */
+function findEvents(R){
+  const ev=R.ev,F=R.fine,out=[],fs=F.length>1?F[1].km-F[0].km:1,gap=Math.max(1,Math.ceil(5/fs));
+  const runs=pred=>{const rs=[];let s=-1,lt=-1;for(let i=0;i<F.length;i++){if(pred(ev[i])){if(s<0)s=i;lt=i;}else if(s>=0&&i-lt>gap){rs.push([s,lt]);s=-1;}}if(s>=0)rs.push([s,lt]);return rs;};
+  const mx=(s,e,f)=>{let m=-1e9;for(let i=s;i<=e;i++){const v=f(ev[i]);if(v!=null&&v>m)m=v;}return m;};
+  const mn=(s,e,f)=>{let m=1e9;for(let i=s;i<=e;i++){const v=f(ev[i]);if(v!=null&&v<m)m=v;}return m;};
+  if(ev[0].alt<-6)out.push({i:0,j:0,col:'#1f2547',txt:'Starting in the dark'});
+  for(let i=1;i<F.length;i++){const a=ev[i-1],b=ev[i];
+    if(a.alt<-6&&b.alt>=-6)out.push({i,j:i,col:'#8e7cc3',txt:'First light (dawn twilight)'});
+    if(a.alt<0&&b.alt>=0)out.push({i,j:i,col:'#ffe082',txt:'Sunrise'});
+    if(a.alt>=0&&b.alt<0)out.push({i,j:i,col:'#ffa94d',txt:'Sunset'});
+    if(a.alt>=-6&&b.alt<-6)out.push({i,j:i,col:'#8e7cc3',txt:'Dark from here - headlights on (end of civil twilight)'});}
+  const add=(rs,col,f)=>rs.forEach(([s,e])=>out.push({i:s,j:e,col,txt:f(s,e)}));
+  add(runs(e=>e.glare),'#ff5a36',(s,e)=>'Sun glare - low sun ahead in the windscreen (sun '+Math.round(mx(s,e,x=>x.alt))+' deg up)');
+  add(runs(e=>e.rain>=1&&e.rain<4),'#4a8dff',(s,e)=>'Rain - up to '+mx(s,e,x=>x.w&&x.w.pr).toFixed(1)+' mm/h, '+Math.round(mx(s,e,x=>x.w&&x.w.pp))+'% chance');
+  add(runs(e=>e.rain===4),'#d81b60',(s,e)=>{const m=mx(s,e,x=>x.w&&x.w.pr);return 'Thunderstorm risk - lightning or hail possible'+(m>=0.1?', up to '+m.toFixed(1)+' mm/h':'');});
+  add(runs(e=>e.fog),'#cfd8dc',(s,e)=>{const v=mn(s,e,x=>x.w&&x.w.vis);return 'Fog or poor visibility'+(v<1e9?' - down to '+Math.round(v)+' m':'');});
+  add(runs(e=>e.wind>=2||e.cross>=45),'#ffb300',(s,e)=>'Strong wind - gusts to '+Math.round(mx(s,e,x=>x.w&&x.w.wg))+' km/h, crosswind gusts '+Math.round(mx(s,e,x=>x.cross))+' km/h');
+  add(runs(e=>e.w&&e.w.T<=2),'#4fc3f7',(s,e)=>'Near freezing - down to '+Math.round(mn(s,e,x=>x.w&&x.w.T))+' °C, watch for ice');
+  add(runs(e=>e.w&&e.w.T>=35),'#e53935',(s,e)=>'Very hot - up to '+Math.round(mx(s,e,x=>x.w&&x.w.T))+' °C');
+  add(runs(e=>!e.w),'#777',()=>'No forecast for this part (beyond the forecast range)');
+  return out.sort((a,b)=>a.i-b.i);
+}
+
+/* ---------- rendering ---------- */
+function renderSummary(R){
+  const ev=R.ev,F=R.fine,last=ev[ev.length-1],P=F[F.length-1],arr=last.t;
+  const kmOf=pred=>{let k=0;for(let i=0;i<F.length-1;i++)if(pred(ev[i]))k+=F[i+1].km-F[i].km;return k;};
+  const dk=ev.findIndex(e=>e.alt<-6);
+  const light=ev[0].alt<-6?['Dark','At the start']:dk>=0?[tFmt(ev[dk].t),'Lights on at km '+Math.round(F[dk].km)]:['None','Daylight all the way'];
+  const ss=sunCross(P.lat,P.lon,dayStart(arr),dayStart(arr)+86400000,-0.833,true);
+  const W=ev.filter(e=>e.w),Ts=W.map(e=>e.w.T),maxG=W.reduce((m,e)=>Math.max(m,e.w.wg),0),maxX=W.reduce((m,e)=>Math.max(m,e.cross),0);
+  const storm=kmOf(e=>e.rain===4);
+  const T=[[Math.round(R.km)+' km','Distance'+(R.via?' via '+R.via:'')],[durFmt((arr-S.dep)/1000),'Trip time'+(S.breaks?' incl. breaks':'')],[tFmt(S.dep,true),'Departure'],[tFmt(arr,true),'Arrival'],
+    light,[ss?tFmt(ss):'-','Sunset at destination'],[Math.round(kmOf(e=>e.rain>=1))+' km','With rain'+(storm>0?', '+Math.round(storm)+' km storms':'')],[Math.round(kmOf(e=>e.glare))+' km','With sun glare'],
+    [Ts.length?Math.round(Math.min(...Ts))+' to '+Math.round(Math.max(...Ts))+' °C':'-','Temperature range'],[W.length?Math.round(maxG)+' km/h':'-','Strongest gust (cross '+Math.round(maxX)+')']];
+  R.sum=T;
+  const nm=k=>S.names[k]||(S[k]?S[k].lat.toFixed(3)+', '+S[k].lng.toFixed(3):'-');
+  $('tiles').innerHTML='<tr class="ttl"><th>From</th><td>'+esc(nm('A'))+'</td></tr><tr class="ttl"><th>To</th><td>'+esc(nm('B'))+'</td></tr>'+T.map(([b,s])=>'<tr><th>'+esc(s)+'</th><td>'+esc(b)+'</td></tr>').join('');
+}
+let css={};
+function drawStrip(){
+  const R=S.routes[S.sel],cv=$('strip'),box=$('stripBox'),W=box.clientWidth,H=box.clientHeight,dpr=window.devicePixelRatio||1;
+  const tw=Math.round(W*dpr),th=Math.round(H*dpr);if(cv.width!==tw)cv.width=tw;if(cv.height!==th)cv.height=th;const g=cv.getContext('2d');g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,W,H);
+  const cs=getComputedStyle(document.documentElement);css={muted:cs.getPropertyValue('--muted').trim(),lane:cs.getPropertyValue('--lane').trim(),ink:cs.getPropertyValue('--ink').trim()};
+  g.font='13px Barlow, sans-serif';g.textBaseline='middle';
+  if(!R||!R.ev){g.fillStyle=css.muted;g.fillText('The trip strip appears here once a route is planned.',16,H/2);return;}
+  const narrow=W<520,LW=narrow?62:96,top=24,bot=26,lh=(H-top-bot)/LANES.length,x0=LW,x1=W-10,sx=km=>x0+(x1-x0)*km/(R.km||1);
+  S.sx={x0,x1,top,bot,H};
+  LANES.forEach(([name,fn],li)=>{const y=top+li*lh;g.fillStyle=css.muted;g.textAlign='left';g.fillText(narrow?name.split(' ')[0]:name,6,y+lh/2);g.fillStyle=css.lane;g.fillRect(x0,y+2,x1-x0,lh-4);
+    for(let i=0;i<R.fine.length-1;i++){const c=fn(R.ev[i]);if(!c)continue;g.fillStyle=c;const a=sx(R.fine[i].km),b=sx(R.fine[i+1].km);g.fillRect(a,y+2,Math.max(1,b-a+0.6),lh-4);}});
+  g.fillStyle=css.muted;g.textAlign='center';const st=niceStep(R.km,narrow?4:8);
+  for(let k=0;k<=R.km+1e-6;k+=st){const x=sx(k);g.fillText(Math.round(k)+(k===0?' km':''),Math.min(Math.max(x,x0+16),x1-16),11);}
+  let lastX=-99;for(let i=1;i<R.ev.length;i++){const a=new Date(R.ev[i-1].t).getHours(),b=new Date(R.ev[i].t).getHours();if(a!==b){const x=sx(R.fine[i].km);g.fillRect(x,H-bot,1,5);if(x-lastX>(narrow?46:52)&&x<x1-18){g.fillText(pad(b)+':00',x,H-bot+15);lastX=x;}}}
+  g.textAlign='left';
+  if(S.hx!=null){g.fillStyle=css.ink;g.fillRect(S.hx,top,1.5,H-top-bot);}
+}
+function stripHover(ev){
+  const R=S.routes[S.sel];if(!R||!R.ev||!S.sx)return;const rect=$('strip').getBoundingClientRect(),x=ev.clientX-rect.left;
+  if(x<S.sx.x0||x>S.sx.x1){stripLeave();return;}
+  const km=(x-S.sx.x0)/(S.sx.x1-S.sx.x0)*R.km;let i=Math.round(km/(R.fine.length>1?R.fine[1].km:1));i=Math.max(0,Math.min(R.fine.length-1,i));
+  const p=R.fine[i],e=R.ev[i],w=e.w;S.hx=x;drawStrip();
+  const lines=['<b>km '+Math.round(p.km)+' | '+tFmt(e.t,true)+'</b>'+(p.road?' | '+esc(p.road):''),
+    ['Daylight','Low sun','Twilight','Dark'][e.light]+', sun '+Math.round(e.alt)+' deg'+(e.glare?' - GLARE ahead':''),
+    w?esc(WC[w.code]||'')+', '+Math.round(w.T)+' °C, rain '+w.pr.toFixed(1)+' mm ('+w.pp+'%)':'No forecast',
+    w?'Wind '+Math.round(w.ws)+' km/h from '+dirName(w.wd)+', gusts '+Math.round(w.wg)+(e.head>5?' (headwind)':e.head<-5?' (tailwind)':'')+', cross '+Math.round(e.cross):''];
+  const tip=$('tip');tip.innerHTML=lines.filter(Boolean).join('<br>');tip.style.display='block';
+  const bw=$('stripBox').clientWidth;tip.style.left=Math.min(x+12,bw-290)+'px';tip.style.top='6px';
+  if(!hov)hov=L.circleMarker([p.lat,p.lon],{radius:9,color:'#fff',weight:3,fillColor:'#f2c200',fillOpacity:1}).addTo(map);else hov.setLatLng([p.lat,p.lon]);
+}
+function stripLeave(){S.hx=null;$('tip').style.display='none';if(hov){map.removeLayer(hov);hov=null;}drawStrip();}
+function colourRoute(R){
+  lay.clearLayers();
+  S.routes.forEach((r,i)=>{if(i===S.sel)return;L.polyline(r.c.map(x=>[x[1],x[0]]),{color:'#6b7280',weight:5,opacity:.75}).bindTooltip('Route '+(i+1)+': '+Math.round(r.km)+' km - click to use this route').on('click',()=>selectRoute(i)).addTo(lay);});
+  L.polyline(R.c.map(x=>[x[1],x[0]]),{color:'#111',weight:11,opacity:.5}).addTo(lay);
+  if(!R.ev){L.polyline(R.c.map(x=>[x[1],x[0]]),{color:'#f2c200',weight:6}).addTo(lay);return;}
+  const fn=LANES[+$('layer').value][1],n=R.fine.length;let s=0;
+  for(let i=1;i<n;i++){if(i===n-1||fn(R.ev[i])!==fn(R.ev[s])){L.polyline(slice(R,R.fine[s].km,R.fine[i].km),{color:fn(R.ev[s])||'#f2c200',weight:6,opacity:.95}).addTo(lay);s=i;}}
+  (R.events||[]).forEach(e=>{const p=R.fine[e.i];L.circleMarker([p.lat,p.lon],{radius:7,color:'#111',weight:2,fillColor:e.col,fillOpacity:1}).bindTooltip('km '+Math.round(p.km)+', '+tFmt(R.ev[e.i].t)+': '+e.txt).addTo(lay);});
+}
+function renderEvents(R){
+  const F=R.fine,E=R.ev;
+  $('events').innerHTML=R.events.length?R.events.map((e,n)=>{const a=F[e.i],b=F[e.j];const km=e.j>e.i?Math.round(a.km)+' - '+Math.round(b.km)+' km':'km '+Math.round(a.km);const tm=e.j>e.i?tFmt(E[e.i].t)+' - '+tFmt(E[e.j].t):tFmt(E[e.i].t);
+    return '<div class="ev" data-n="'+n+'"><i style="background:'+e.col+'"></i><span class="k">'+km+'</span><span class="t">'+tm+'</span><span>'+esc(e.txt)+(a.road?'<small>'+esc(a.road)+'</small>':'')+'</span></div>';}).join(''):'<p class="note">Nothing notable - daylight, dry and calm all the way.</p>';
+}
+function renderTable(R){
+  const fs=R.fine.length>1?R.fine[1].km:1;
+  $('tbody').innerHTML=R.coarse.map(c=>{const i=Math.min(R.fine.length-1,Math.round(c.km/fs)),e=R.ev[i],w=e.w,p=R.fine[i];
+    return '<tr><td class="n">'+Math.round(c.km)+'</td><td>'+tFmt(e.t,true)+'</td><td>'+esc(p.road||'-')+'</td><td>'+(w?esc(WC[w.code]||'-'):'-')+'</td><td class="n">'+(w?Math.round(w.T)+' °C':'-')+'</td><td class="n">'+(w?w.pr.toFixed(1)+' mm / '+w.pp+'%':'-')+'</td><td>'+(w?Math.round(w.ws)+' '+dirName(w.wd)+', gust '+Math.round(w.wg):'-')+'</td><td>'+['Day','Low sun','Twilight','Dark'][e.light]+(e.glare?' / glare':'')+'</td></tr>';}).join('');
+}
+function renderBest(R){
+  const b=R.best||[],ok=b.filter(x=>x!=null),max=Math.max(1,...ok);let bi=-1;b.forEach((x,i)=>{if(x!=null&&(bi<0||x<b[bi]))bi=i;});
+  $('best').innerHTML=b.map((x,i)=>{if(x==null)return '<div title="No forecast that far ahead" style="height:4%;background:#444"></div>';const g=1-x/max;const col=i===bi?'#3ddc84':'hsl('+Math.round(20+100*g)+',60%,'+(45+10*g)+'%)';return '<div class="'+(i===S.v?'cur':'')+'" title="'+tFmt(S.base+i*HALF,true)+'" style="height:'+Math.max(4,Math.round(8+92*g))+'%;background:'+col+'"></div>';}).join('');
+  const ax=[];for(let i=0;i<=96;i+=12)ax.push('<span>'+tFmt(S.base+i*HALF,true)+'</span>');$('bestAx').innerHTML=ax.join('');
+  const cur=b[S.v];
+  $('bestTxt').textContent=bi<0?'Not enough forecast to score departure times.':'Easiest departure: '+tFmt(S.base+bi*HALF,true)+'. '+(cur==null?'Your chosen time goes beyond the forecast.':S.v===bi?'That is your current choice.':'Your current choice scores '+Math.round(100*(1-cur/max))+' out of 100; the best scores '+Math.round(100*(1-b[bi]/max))+'.')+' Click a bar to pick that time.';
+}
+
+/* ---------- briefing ---------- */
+function briefing(){
+  const R=S.routes[S.sel];if(!R||!R.ev)return '';const E=R.ev,F=R.fine,arr=E[E.length-1].t;
+  const a=S.names.A||'the start',b=S.names.B||'the destination';
+  let t='Route briefing. From '+a+' to '+b+', '+Math.round(R.km)+' kilometres'+(R.via?' via '+R.via:'')+'. Leaving '+tFmt(S.dep,true)+', arriving about '+tFmt(arr,true)+', '+durFmt((arr-S.dep)/1000).replace('h',' hours')+' minutes'+(S.breaks?' including breaks':'')+'. ';
+  const ev=R.events.slice(0,10);
+  if(!ev.length)t+='No weather or light problems expected. ';
+  ev.forEach(e=>{t+='At kilometre '+Math.round(F[e.i].km)+', around '+tFmt(E[e.i].t)+': '+e.txt.replace(/ - /g,', ').replace('°C','degrees')+'. ';});
+  const W=E.filter(e=>e.w);if(W.length){const T=W.map(e=>e.w.T);t+='Temperatures from '+Math.round(Math.min(...T))+' to '+Math.round(Math.max(...T))+' degrees.';}
+  return t;
+}
+function reportText(){const R=S.routes[S.sel];if(!R||!R.ev)return '';const fs=R.fine.length>1?R.fine[1].km:1;
+  return briefing()+'\n\nKm | Time | Road | Sky | Temp | Rain | Wind | Light\n'+R.coarse.map(c=>{const i=Math.min(R.fine.length-1,Math.round(c.km/fs)),e=R.ev[i],w=e.w;return [Math.round(c.km),tFmt(e.t,true),R.fine[i].road||'-',w?WC[w.code]||'-':'-',w?Math.round(w.T)+' C':'-',w?w.pr.toFixed(1)+' mm '+w.pp+'%':'-',w?Math.round(w.ws)+' '+dirName(w.wd)+' g'+Math.round(w.wg):'-',['Day','Low sun','Twilight','Dark'][e.light]+(e.glare?' glare':'')].join(' | ');}).join('\n');}
+
+function briefText(){
+  const R=S.routes[S.sel];if(!R||!R.ev||!R.sum)return '';const E=R.ev,F=R.fine,arr=E[E.length-1].t,P=(s,n)=>(s+' '.repeat(n)).slice(0,n);
+  const get=k=>{const e=R.sum.find(([b,s])=>s.indexOf(k)===0);return e?e[0]:'-';};
+  const L1=[],line='-'.repeat(60);
+  L1.push('ROUTE WEATHER BRIEF',line);
+  L1.push('From:      '+(S.names.A||(S.A.lat.toFixed(4)+', '+S.A.lng.toFixed(4))));
+  L1.push('To:        '+(S.names.B||(S.B.lat.toFixed(4)+', '+S.B.lng.toFixed(4))));
+  L1.push('Route:     '+Math.round(R.km)+' km'+(R.via?' via '+R.via:''));
+  L1.push('Depart:    '+tFmt(S.dep,true)+'   Arrive: '+tFmt(arr,true)+'   ('+durFmt((arr-S.dep)/1000)+(S.breaks?' incl. breaks':'')+', pace: '+$('pace').selectedOptions[0].text+')');
+  const li=R.sum[4];L1.push('Darkness:  '+li[0]+' - '+li[1]);
+  L1.push('Sunset:    '+get('Sunset at destination'));
+  const rn=R.sum[6],wd=R.sum[9],cx=(wd[1].match(/cross (\d+)/)||[])[1];
+  L1.push('Rain:      '+rn[0]+' of the route'+(rn[1].indexOf(', ')>0?' ('+rn[1].split(', ')[1]+')':''));
+  L1.push('Glare:     '+R.sum[7][0]+' of the route');
+  L1.push('Temps:     '+R.sum[8][0]);
+  L1.push('Wind:      gusts to '+wd[0]+(cx?', crosswind gusts '+cx+' km/h':''));
+  const b=R.best||[];let bi=-1;b.forEach((x,i)=>{if(x!=null&&(bi<0||x<b[bi]))bi=i;});
+  if(bi>=0)L1.push('Best time to leave (next 48 h): '+tFmt(S.base+bi*HALF,true));
+  L1.push('','WHAT TO EXPECT',line);
+  if(!R.events.length)L1.push('Nothing notable - daylight, dry and calm all the way.');
+  R.events.forEach(e=>{const a=F[e.i],c=F[e.j];const km=e.j>e.i?Math.round(a.km)+'-'+Math.round(c.km)+' km':'km '+Math.round(a.km);const tm=e.j>e.i?tFmt(E[e.i].t)+'-'+tFmt(E[e.j].t):tFmt(E[e.i].t);L1.push(P(km,14)+P(tm,14)+e.txt+(a.road?'  ['+a.road+']':''));});
+  L1.push('',line,'Made '+tFmt(Date.now(),true)+' '+new Date().toLocaleDateString()+'. Routing: OSRM. Weather: Open-Meteo. Forecasts change - check again before you leave.');
+  return L1.join('\r\n').replace(/ ?°C/g,' C');
+}
+function saveBrief(){
+  const t=briefText();if(!t)return status('Plan a route first.',true);
+  const clean=s=>(s||'').replace(/[^A-Za-z0-9 _-]/g,'').trim().replace(/\s+/g,'-').slice(0,30);
+  const d=new Date(S.dep),name='Route-brief_'+(clean(S.names.A)||'start')+'_to_'+(clean(S.names.B)||'end')+'_'+d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())+'.txt';
+  try{const url=URL.createObjectURL(new Blob([t],{type:'text/plain'}));const a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();later(()=>URL.revokeObjectURL(url),2000);status('Saved '+name);}
+  catch(e){status('Could not save the file: '+e.message,true);}
+}
+
+/* ---------- narrator ---------- */
+let voices=[];
+function loadVoices(){
+  try{voices=speechSynthesis.getVoices()||[];}catch(e){voices=[];}
+  const sel=$('voice'),want=S.voiceName||sel.value;
+  const en=voices.filter(v=>/^en/i.test(v.lang)).sort((a,b)=>(/ZA|GB/i.test(b.lang)?1:0)-(/ZA|GB/i.test(a.lang)?1:0)),other=voices.filter(v=>!/^en/i.test(v.lang));
+  sel.innerHTML='<option value="">Default voice</option>'+en.concat(other).map(v=>'<option value="'+esc(v.name)+'">'+esc(v.name)+' ('+esc(v.lang)+')</option>').join('');
+  if(want&&voices.some(v=>v.name===want))sel.value=want;
+}
+try{speechSynthesis.onvoiceschanged=loadVoices;}catch(e){}
+const sayable=t=>t.replace(/ - /g,', ').replace(/ ?°C/g,' degrees').replace(/km\/h/g,'kilometres per hour').replace(/mm\/h/g,'millimetres per hour').replace(/\bkm\b/g,'kilometres').replace(/\bdeg\b/g,'degrees');
+function speak(t,interrupt){
+  if(S.stopped||!t)return;
+  try{if(interrupt!==false)speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t),v=voices.find(x=>x.name===$('voice').value);if(v){u.voice=v;u.lang=v.lang;}u.rate=+$('rate').value;speechSynthesis.speak(u);}
+  catch(e){status('Speech is not available in this browser.',true);}
+}
+
+/* ---------- GPS (device or USB NMEA) ---------- */
+const G={on:false,watch:null,port:null,reader:null,piped:null,fix:null,fixAt:0,mk:null,ann:{},buf:'',sats:0};
+function gpsStop(){
+  G.on=false;
+  if(G.watch!=null){try{navigator.geolocation.clearWatch(G.watch);}catch(e){}G.watch=null;}
+  const r=G.reader,p=G.port,pp=G.piped;G.reader=null;G.port=null;G.piped=null;
+  (async()=>{try{if(r)await r.cancel();}catch(e){}try{if(pp)await pp;}catch(e){}try{if(p)await p.close();}catch(e){}})();
+  $('gpsGo').textContent='Start GPS';$('gpsGo').classList.remove('on');$('live').textContent='GPS off';
+}
+async function gpsStart(){
+  const src=$('gpsSrc').value;if(src==='off'){status('Choose a GPS source first.',true);return;}
+  gpsStop();G.ann={};G.fix=null;G.fixAt=0;
+  if(src==='dev'){
+    if(!navigator.geolocation)return status('This browser has no location access.',true);
+    G.watch=navigator.geolocation.watchPosition(p=>onFix({lat:p.coords.latitude,lon:p.coords.longitude,spd:p.coords.speed!=null?p.coords.speed*3.6:null,acc:p.coords.accuracy,src:'Device'}),e=>status('GPS: '+e.message,true),{enableHighAccuracy:true,maximumAge:1000,timeout:20000});
+  }else{
+    if(!('serial' in navigator))return status('USB GPS needs Chrome or Edge on a computer (Web Serial is not available here).',true);
+    try{
+      const port=await navigator.serial.requestPort();await port.open({baudRate:+$('baud').value});
+      const dec=new TextDecoderStream();G.port=port;G.piped=port.readable.pipeTo(dec.writable).catch(()=>{});G.reader=dec.readable.getReader();G.buf='';readLoop(G.reader);
+    }catch(e){if(e.name!=='NotFoundError')status('USB GPS: '+e.message,true);return;}
+  }
+  G.on=true;$('gpsGo').textContent='Stop GPS';$('gpsGo').classList.add('on');$('live').textContent='Waiting for a GPS fix...';status('GPS started.');gpsDog();
+}
+async function readLoop(r){
+  try{for(;;){const {value,done}=await r.read();if(done||S.stopped||!G.on)break;G.buf+=value;let i;while((i=G.buf.indexOf('\n'))>=0){const l=G.buf.slice(0,i).trim();G.buf=G.buf.slice(i+1);nmea(l);}if(G.buf.length>4000)G.buf='';}}
+  catch(e){if(G.on)status('USB GPS stopped: '+e.message,true);}
+}
+function ckOk(l){const s=l.indexOf('*');if(s<0)return true;let c=0;for(let i=1;i<s;i++)c^=l.charCodeAt(i);return c===parseInt(l.slice(s+1,s+3),16);}
+function nmDeg(v,h){if(!v)return null;const d=v.indexOf('.');if(d<3)return null;let x=+v.slice(0,d-2)+(+v.slice(d-2))/60;if(h==='S'||h==='W')x=-x;return x;}
+function nmea(l){
+  if(l[0]!=='$'||!ckOk(l))return;const f=l.split('*')[0].split(','),t=f[0].slice(3);
+  if(t==='GGA')G.sats=+f[7]||0;
+  if(t==='RMC'){if(f[2]!=='A'){if(!G.fix)$('live').textContent='USB GPS connected - no fix yet'+(G.sats?' ('+G.sats+' satellites)':'');return;}
+    onFix({lat:nmDeg(f[3],f[4]),lon:nmDeg(f[5],f[6]),spd:f[7]!==''?+f[7]*1.852:null,acc:null,src:'USB'});}
+}
+function gpsDog(){if(!G.on||S.stopped)return;if(G.fixAt&&Date.now()-G.fixAt>10000){const w=$('live').querySelector('.lost');if(!w)$('live').insertAdjacentHTML('afterbegin','<div class="warn lost">GPS signal lost '+Math.round((Date.now()-G.fixAt)/1000)+' s ago</div>');}later(gpsDog,3000);}
+function onFix(f){
+  if(S.stopped||!G.on||f.lat==null||isNaN(f.lat)||isNaN(f.lon))return;G.fix=f;G.fixAt=Date.now();
+  const ll=[f.lat,f.lon];
+  if(!G.mk)G.mk=L.circleMarker(ll,{radius:9,color:'#fff',weight:3,fillColor:'#1e88e5',fillOpacity:1}).bindTooltip('You are here').addTo(map);else G.mk.setLatLng(ll);
+  if($('follow').checked)map.panTo(ll,{animate:false});
+  renderLive();
+}
+function nearest(R,lat,lon){const cl=Math.cos(lat*rad);let b=1e18,bi=0;for(let i=0;i<R.c.length;i++){const dx=(R.c[i][0]-lon)*cl,dy=R.c[i][1]-lat,d=dx*dx+dy*dy;if(d<b){b=d;bi=i;}}return {i:bi,km:R.cd[bi],off:Math.sqrt(b)*111.2};}
+function renderLive(){
+  const f=G.fix;if(!f)return;const R=S.routes[S.sel],out=[];
+  let h='<div class="lv"><b>'+(f.spd!=null?Math.round(f.spd)+' km/h':'-')+'</b><span>Speed</span></div>';
+  if(R&&R.ev){
+    const n=nearest(R,f.lat,f.lon),left=Math.max(0,R.km-n.km),eta=Date.now()+(R.sec-R.ct[n.i])*S.pace*1000;
+    h+='<div class="lv"><b>'+Math.round(left)+' km</b><span>To go</span></div><div class="lv"><b>'+tFmt(eta)+'</b><span>ETA (no breaks)</span></div>';
+    if(n.off>0.5)out.push('<div class="warn">Off the planned route by '+n.off.toFixed(1)+' km - press "Start here, now" to re-plan</div>');
+    else{
+      R.events.filter(e=>e.j>e.i&&R.fine[e.i].km<=n.km&&R.fine[e.j].km>=n.km).forEach(e=>out.push('<div class="warn">Now: '+esc(e.txt)+'</div>'));
+      const nx=R.events.find(e=>R.fine[e.i].km>n.km);
+      if(nx){const d=R.fine[nx.i].km-n.km,key=nx.i+'|'+nx.txt;out.push('<div>In '+Math.round(d)+' km: '+esc(nx.txt)+'</div>');
+        if($('alerts').checked&&d<=20&&!G.ann[key]){G.ann[key]=1;speak('In '+Math.round(d)+' kilometres: '+sayable(nx.txt),false);}}
+      else out.push('<div>Nothing more to report before the destination.</div>');
+    }
+  }else out.push('<div>Plan a route to get distance to go, ETA and alerts.</div>');
+  out.unshift('<div>'+f.src+' GPS '+f.lat.toFixed(5)+', '+f.lon.toFixed(5)+(f.acc?' (+/- '+Math.round(f.acc)+' m)':'')+(f.src==='USB'&&G.sats?' | '+G.sats+' sats':'')+'</div>');
+  $('live').innerHTML='<div class="lvr">'+h+'</div>'+out.join('');
+}
+function startHere(){
+  if(!G.fix)return status('No GPS fix yet - start the GPS first.',true);
+  setBase();setV(0);setPt('A',{lat:G.fix.lat,lng:G.fix.lon});G.ann={};
+  if(!S.B){setMode('B');status('Start set from GPS. Now set the END point.');}
+}
+
+/* ---------- departure ---------- */
+function setBase(){const n=Date.now();S.base=Math.ceil(n/HALF)*HALF;}
+function toLocalInput(t){const d=new Date(t);return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())+'T'+pad(d.getHours())+':'+pad(d.getMinutes());}
+function setV(v){S.v=Math.max(0,Math.min(96,v));$('dep').value=S.v;S.dep=S.base+S.v*HALF;$('depLbl').textContent=tFmt(S.dep,true);$('depDt').value=toLocalInput(S.dep);computeSoon();}
+
+/* ---------- storage ---------- */
+function save(){try{localStorage.setItem('routeWeatherPlanner',JSON.stringify({A:S.A,B:S.B,names:S.names,pace:$('pace').value,breaks:$('breaks').checked,layer:$('layer').value,voice:$('voice').value,rate:$('rate').value,gpsSrc:$('gpsSrc').value,baud:$('baud').value,follow:$('follow').checked,alerts:$('alerts').checked}));}catch(e){}}
+function load(){try{return JSON.parse(localStorage.getItem('routeWeatherPlanner')||'null');}catch(e){return null;}}
+
+/* ---------- QUIT ---------- */
+function quit(){
+  try{gpsStop();}catch(e){}
+  try{cancelAnimationFrame(rsz);cancelAnimationFrame(hovRaf);}catch(e){}
+  if(/^(localhost|127\.0\.0\.1)$/.test(location.hostname))fetch('/quit',{method:'POST'}).catch(()=>{});
+  S.stopped=true;S.ctrls.forEach(c=>{try{c.abort();}catch(e){}});S.ctrls.clear();S.timers.forEach(clearTimeout);S.timers.clear();
+  if(S.raf)cancelAnimationFrame(S.raf);try{speechSynthesis.cancel();}catch(e){}
+  try{ro.disconnect();}catch(e){}try{map.off();map.remove();}catch(e){}
+  if(document.fullscreenElement)document.exitFullscreen().catch(()=>{});
+  document.querySelectorAll('button,input,select').forEach(el=>el.disabled=true);$('quitMsg').hidden=false;
+}
+
+/* ---------- wiring ---------- */
+$('modeA').onclick=()=>setMode('A');$('modeB').onclick=()=>setMode('B');
+$('findA').onclick=()=>search('A');$('findB').onclick=()=>search('B');
+$('qA').addEventListener('keydown',e=>{if(e.key==='Enter')search('A');});$('qB').addEventListener('keydown',e=>{if(e.key==='Enter')search('B');});
+$('locA').onclick=()=>{if(!navigator.geolocation)return status('Location is not available in this browser.',true);status('Getting your location...');navigator.geolocation.getCurrentPosition(p=>{if(S.stopped)return;setPt('A',{lat:p.coords.latitude,lng:p.coords.longitude});map.setView([p.coords.latitude,p.coords.longitude],10);setMode('B');},()=>status('Could not get your location.',true),{enableHighAccuracy:true,timeout:15000});};
+$('swap').onclick=()=>{if(!S.A||!S.B)return;const a=S.A,b=S.B,na=S.names.A,nb=S.names.B;setPt('A',b,nb);setPt('B',a,na);};
+$('clear').onclick=()=>{S.planId++;['A','B'].forEach(k=>{if(S['m'+k])map.removeLayer(S['m'+k]);S['m'+k]=null;S[k]=null;S.names[k]='';$('q'+k).value='';});S.routes=[];lay.clearLayers();renderAlts();$('tiles').innerHTML='<tr><td colspan="2" class="note" style="text-align:left;font:13px Barlow,sans-serif">Plan a route to see the summary.</td></tr>';$('events').innerHTML='<p class="note">No route planned yet.</p>';$('tbody').innerHTML='';$('best').innerHTML='';$('bestAx').innerHTML='';drawStrip();setMode('A');save();status('Cleared. Click the map to set START.');};
+$('dep').addEventListener('input',e=>setV(+e.target.value));
+$('depDt').addEventListener('change',e=>{const t=new Date(e.target.value).getTime();if(!isNaN(t))setV(Math.round((t-S.base)/HALF));});
+$('nowBtn').onclick=()=>{setBase();const R=S.routes[S.sel];if(R&&R.wx)scanBest(R);setV(0);};
+$('pace').onchange=()=>{S.pace=+$('pace').value;save();renderAlts();const R=S.routes[S.sel];if(R&&R.wx){scanBest(R);compute();}};
+$('breaks').onchange=()=>{S.breaks=$('breaks').checked;save();const R=S.routes[S.sel];if(R&&R.wx){scanBest(R);compute();}};
+$('layer').onchange=()=>{save();const R=S.routes[S.sel];if(R)colourRoute(R);};
+$('alts').addEventListener('click',e=>{const b=e.target.closest('button[data-i]');if(b)selectRoute(+b.dataset.i);});
+$('best').addEventListener('click',e=>{const r=$('best').getBoundingClientRect();const i=Math.floor((e.clientX-r.left-8)/(r.width-16)*97);setV(i);});
+$('events').addEventListener('click',e=>{const d=e.target.closest('.ev');const R=S.routes[S.sel];if(!d||!R)return;const ev=R.events[+d.dataset.n],p=R.fine[ev.i];map.setView([p.lat,p.lon],Math.max(map.getZoom(),10));});
+let hovEv=null,hovRaf=0;$('strip').addEventListener('mousemove',e=>{hovEv=e;if(!hovRaf)hovRaf=requestAnimationFrame(()=>{hovRaf=0;if(hovEv&&!S.stopped)stripHover(hovEv);});});$('strip').addEventListener('mouseleave',stripLeave);
+$('speak').onclick=()=>{const t=briefing();if(!t)return status('Plan a route first.',true);speak(t);};
+$('vTest').onclick=()=>speak('This is your route weather narrator. Rain expected in 35 kilometres, and sunset in 48 minutes.');
+$('voice').onchange=()=>{S.voiceName=$('voice').value;save();};$('rate').onchange=save;
+const showBaud=()=>{$('baud').style.display=$('gpsSrc').value==='usb'?'':'none';};
+$('gpsSrc').onchange=()=>{showBaud();save();if(G.on)gpsStop();};$('baud').onchange=save;
+$('gpsGo').onclick=()=>{if(G.on)gpsStop();else gpsStart();};
+$('gpsHere').onclick=startHere;
+$('follow').onchange=save;$('alerts').onchange=save;
+$('saveTxt').onclick=saveBrief;
+$('hush').onclick=()=>{try{speechSynthesis.cancel();}catch(e){}};
+$('copy').onclick=async()=>{const t=reportText();if(!t)return status('Plan a route first.',true);try{await navigator.clipboard.writeText(t);status('Report copied to the clipboard.');}catch(e){status('Copy was blocked by the browser.',true);}};
+$('print').onclick=()=>{try{window.print();}catch(e){}};
+$('fsBtn').onclick=()=>{if(document.fullscreenElement)document.exitFullscreen().catch(()=>{});else document.documentElement.requestFullscreen().catch(()=>status('Full screen was blocked.',true));};
+document.addEventListener('fullscreenchange',()=>{$('fsBtn').textContent=document.fullscreenElement?'[x] Exit full screen':'[ ] Full screen';later(()=>map.invalidateSize(),200);});
+$('quitBtn').onclick=quit;
+/* ---------- pop-up panels ---------- */
+function openPanel(id){
+  document.querySelectorAll('.drawer').forEach(d=>{d.hidden=!(d.id===id&&d.hidden);});
+  document.querySelectorAll('#pbar button').forEach(b=>b.classList.toggle('on',!$(b.dataset.p).hidden));
+  if(id==='pStrip'&&!$('pStrip').hidden)drawStrip();
+}
+$('pbar').addEventListener('click',e=>{const b=e.target.closest('button[data-p]');if(b)openPanel(b.dataset.p);});
+document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>{b.closest('.drawer').hidden=true;openPanel('');});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!e.target.closest('input,select'))openPanel('');});
+let rsz=0,mapWH='',stripW='';
+const ro=new ResizeObserver(()=>{if(rsz||S.stopped)return;rsz=requestAnimationFrame(()=>{rsz=0;if(S.stopped)return;
+  const mw=document.querySelector('.mapwrap'),m=mw.clientWidth+'x'+mw.clientHeight;if(m!==mapWH){mapWH=m;map.invalidateSize({pan:false});}
+  const sb=$('stripBox'),s2=sb.clientWidth+'x'+sb.clientHeight;if(s2!==stripW){stripW=s2;drawStrip();}});});
+ro.observe($('stripBox'));ro.observe(document.querySelector('.mapwrap'));
+
+/* ---------- start ---------- */
+setBase();
+const saved=load();
+if(saved){['rate','gpsSrc','baud'].forEach(k=>{if(saved[k])$(k).value=saved[k];});['follow','alerts'].forEach(k=>{if(saved[k]!=null)$(k).checked=saved[k];});S.voiceName=saved.voice||'';}
+showBaud();loadVoices();
+if(saved){if(saved.pace)$('pace').value=saved.pace;if(saved.breaks!=null)$('breaks').checked=saved.breaks;if(saved.layer)$('layer').value=saved.layer;}
+S.pace=+$('pace').value;S.breaks=$('breaks').checked;
+setV(0);
+if(saved&&saved.A&&saved.B){setPt('A',saved.A,saved.names&&saved.names.A);setPt('B',saved.B,saved.names&&saved.names.B);setMode('B');}
+drawStrip();
+}
+</script>
+</body>
+</html>

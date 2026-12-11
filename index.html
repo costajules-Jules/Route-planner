@@ -188,6 +188,13 @@ th{color:var(--muted);font-weight:500}td.n{text-align:right;font-variant-numeric
       <div id="live" class="live">GPS off</div>
     </div>
     <div class="grp">
+      <label for="ttKey">Traffic (TomTom)</label>
+      <div class="row"><input id="ttKey" type="password" placeholder="Paste your TomTom API key" autocomplete="off"><button id="ttSave" type="button">Save</button></div>
+      <div class="row"><button id="ttTest" type="button">Test key</button><button id="ttGo" type="button">Check traffic now</button><button id="ttForget" type="button">Forget key</button></div>
+      <label class="chk"><input id="ttLive" type="checkbox" checked> Re-check traffic ahead every 5 min while GPS is on</label>
+      <div id="ttStat" class="note">No key saved. Once saved, traffic map layers also appear in the map's layer menu (top right).</div>
+    </div>
+    <div class="grp">
       <label for="voice">Narrator</label>
       <select id="voice"><option value="">Default voice</option></select>
       <div class="row"><input id="rate" type="range" min="0.7" max="1.3" step="0.05" value="0.95" title="Speaking speed"><button id="vTest" type="button">Test voice</button></div>
@@ -215,7 +222,7 @@ function durFmt(s){const m=Math.round(s/60);return Math.floor(m/60)+'h '+pad(m%6
 function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function later(fn,ms){const id=setTimeout(()=>{S.timers.delete(id);fn();},ms);S.timers.add(id);return id;}
 function status(m,bad){const e=$('status');e.textContent=m;e.className=bad?'bad':'';}
-async function getJSON(url){if(S.stopped)throw new Error('stopped');const c=new AbortController();S.ctrls.add(c);try{const r=await fetch(url,{signal:c.signal});if(!r.ok)throw new Error('server said '+r.status);return await r.json();}finally{S.ctrls.delete(c);}}
+async function getJSON(url){if(S.stopped)throw new Error('stopped');const c=new AbortController();S.ctrls.add(c);try{const r=await fetch(url,{signal:c.signal});if(!r.ok){const er=new Error('server said '+r.status);er.status=r.status;throw er;}return await r.json();}finally{S.ctrls.delete(c);}}
 function bearing(a,b){const p1=a.lat*rad,p2=b.lat*rad,dl=(b.lon-a.lon)*rad;const y=Math.sin(dl)*Math.cos(p2),x=Math.cos(p1)*Math.sin(p2)-Math.sin(p1)*Math.cos(p2)*Math.cos(dl);return (Math.atan2(y,x)/rad+360)%360;}
 function angDiff(a,b){const d=Math.abs(a-b)%360;return d>180?360-d:d;}
 const dirName=d=>['N','NE','E','SE','S','SW','W','NW'][Math.round(d/45)%8];
@@ -243,7 +250,7 @@ const BASE={
   'Satellite (Esri)':L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{maxZoom:19,attribution:'Tiles &copy; Esri'}),
   'Terrain (OpenTopoMap)':L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png',{maxZoom:17,attribution:'&copy; OpenStreetMap contributors, SRTM | &copy; OpenTopoMap'})};
 let baseName='Street map (OpenStreetMap)';try{const b=localStorage.getItem('routeWeatherPlannerMap');if(b&&BASE[b])baseName=b;}catch(e){}
-BASE[baseName].addTo(map);L.control.layers(BASE,null,{position:'topright'}).addTo(map);
+BASE[baseName].addTo(map);S.lc=L.control.layers(BASE,null,{position:'topright'}).addTo(map);
 map.on('baselayerchange',e=>{try{localStorage.setItem('routeWeatherPlannerMap',e.name);}catch(err){}});
 const lay=L.layerGroup().addTo(map);
 let hov=null;
@@ -301,6 +308,7 @@ async function useRoute(i,id){
     R.wx=j.map(x=>x.hourly);R.wxKey=key;R.wxAt=Date.now();
   }
   scanBest(R);compute();G.ann={};if(G.fix)renderLive();
+  if(ttOn()&&S.dep-Date.now()<7200000)ttCheck(true);
   status('Ready:'+Math.round(R.km)+' km. Drag the departure slider to see how the trip changes.');
 }
 function selectRoute(i){useRoute(i).catch(e=>{if(!S.stopped)status('Could not load that route: '+e.message,true);});}
@@ -357,6 +365,12 @@ function findEvents(R){
   add(runs(e=>e.w&&e.w.T<=2),'#4fc3f7',(s,e)=>'Near freezing - down to '+Math.round(mn(s,e,x=>x.w&&x.w.T))+' °C, watch for ice');
   add(runs(e=>e.w&&e.w.T>=35),'#e53935',(s,e)=>'Very hot - up to '+Math.round(mx(s,e,x=>x.w&&x.w.T))+' °C');
   add(runs(e=>!e.w),'#777',()=>'No forecast for this part (beyond the forecast range)');
+  const laterTrip=S.dep-Date.now()>3600000;
+  ((R.tt&&R.tt.inc)||[]).forEach(t=>{
+    const i=Math.max(0,Math.min(F.length-1,Math.round(t.km0/fs))),j=Math.max(i,Math.min(F.length-1,Math.round(t.km1/fs))),cat=TTC[t.cat]||'Incident';
+    const txt='Traffic: '+cat+(TTM[t.mag]?' - '+TTM[t.mag]:'')+(t.delay>=60?', about '+Math.round(t.delay/60)+' min':'')+(t.desc&&t.desc.toLowerCase()!==cat.toLowerCase()?' ('+t.desc+')':'')+(laterTrip?' [reported now]':'');
+    out.push({i,j,col:(+t.cat===1||+t.cat===8||+t.mag===3)?'#ff1744':'#f06292',txt,traffic:true});
+  });
   return out.sort((a,b)=>a.i-b.i);
 }
 
@@ -372,6 +386,7 @@ function renderSummary(R){
   const T=[[Math.round(R.km)+' km','Distance'+(R.via?' via '+R.via:'')],[durFmt((arr-S.dep)/1000),'Trip time'+(S.breaks?' incl. breaks':'')],[tFmt(S.dep,true),'Departure'],[tFmt(arr,true),'Arrival'],
     light,[ss?tFmt(ss):'-','Sunset at destination'],[Math.round(kmOf(e=>e.rain>=1))+' km','With rain'+(storm>0?', '+Math.round(storm)+' km storms':'')],[Math.round(kmOf(e=>e.glare))+' km','With sun glare'],
     [Ts.length?Math.round(Math.min(...Ts))+' to '+Math.round(Math.max(...Ts))+' °C':'-','Temperature range'],[W.length?Math.round(maxG)+' km/h':'-','Strongest gust (cross '+Math.round(maxX)+')']];
+  if(R.tt&&R.tt.at){const inc=R.tt.inc,d=inc.reduce((a,t)=>a+(t.delay||0),0);T.push([inc.length?inc.length+' incident'+(inc.length===1?'':'s')+(d>=60?', +'+Math.round(d/60)+' min':''):'Clear','Traffic now (checked '+tFmt(R.tt.at)+')']);}
   R.sum=T;
   const nm=k=>S.names[k]||(S[k]?S[k].lat.toFixed(3)+', '+S[k].lng.toFixed(3):'-');
   $('tiles').innerHTML='<tr class="ttl"><th>From</th><td>'+esc(nm('A'))+'</td></tr><tr class="ttl"><th>To</th><td>'+esc(nm('B'))+'</td></tr>'+T.map(([b,s])=>'<tr><th>'+esc(s)+'</th><td>'+esc(b)+'</td></tr>').join('');
@@ -464,6 +479,7 @@ function briefText(){
   L1.push('Glare:     '+R.sum[7][0]+' of the route');
   L1.push('Temps:     '+R.sum[8][0]);
   L1.push('Wind:      gusts to '+wd[0]+(cx?', crosswind gusts '+cx+' km/h':''));
+  if(R.sum[10])L1.push('Traffic:   '+R.sum[10][0]+' ('+R.sum[10][1].replace('Traffic now ','')+')');
   const b=R.best||[];let bi=-1;b.forEach((x,i)=>{if(x!=null&&(bi<0||x<b[bi]))bi=i;});
   if(bi>=0)L1.push('Best time to leave (next 48 h): '+tFmt(S.base+bi*HALF,true));
   L1.push('','WHAT TO EXPECT',line);
@@ -519,7 +535,7 @@ async function gpsStart(){
       const dec=new TextDecoderStream();G.port=port;G.piped=port.readable.pipeTo(dec.writable).catch(()=>{});G.reader=dec.readable.getReader();G.buf='';readLoop(G.reader);
     }catch(e){if(e.name!=='NotFoundError')status('USB GPS: '+e.message,true);return;}
   }
-  G.on=true;$('gpsGo').textContent='Stop GPS';$('gpsGo').classList.add('on');$('live').textContent='Waiting for a GPS fix...';status('GPS started.');gpsDog();
+  G.on=true;$('gpsGo').textContent='Stop GPS';$('gpsGo').classList.add('on');$('live').textContent='Waiting for a GPS fix...';status('GPS started.');gpsDog();S.ttLiveAt=0;ttLive();
 }
 async function readLoop(r){
   try{for(;;){const {value,done}=await r.read();if(done||S.stopped||!G.on)break;G.buf+=value;let i;while((i=G.buf.indexOf('\n'))>=0){const l=G.buf.slice(0,i).trim();G.buf=G.buf.slice(i+1);nmea(l);}if(G.buf.length>4000)G.buf='';}}
@@ -541,13 +557,18 @@ function onFix(f){
   if($('follow').checked)map.panTo(ll,{animate:false});
   renderLive();
 }
-function nearest(R,lat,lon){const cl=Math.cos(lat*rad);let b=1e18,bi=0;for(let i=0;i<R.c.length;i++){const dx=(R.c[i][0]-lon)*cl,dy=R.c[i][1]-lat,d=dx*dx+dy*dy;if(d<b){b=d;bi=i;}}return {i:bi,km:R.cd[bi],off:Math.sqrt(b)*111.2};}
+function nearest(R,lat,lon){
+  const cl=Math.cos(lat*rad),C=R.c;let b=1e18,bi=0,bk=0;
+  if(C.length<2){const dx=(C[0][0]-lon)*cl,dy=C[0][1]-lat;return {i:0,km:0,off:Math.sqrt(dx*dx+dy*dy)*111.2};}
+  for(let i=0;i<C.length-1;i++){const ax=(C[i][0]-lon)*cl,ay=C[i][1]-lat,vx=(C[i+1][0]-C[i][0])*cl,vy=C[i+1][1]-C[i][1],L2=vx*vx+vy*vy;let t=L2?-(ax*vx+ay*vy)/L2:0;t=t<0?0:t>1?1:t;const px=ax+vx*t,py=ay+vy*t,d=px*px+py*py;if(d<b){b=d;bi=i;bk=R.cd[i]+(R.cd[i+1]-R.cd[i])*t;}}
+  return {i:bi,km:bk,off:Math.sqrt(b)*111.2};
+}
 function renderLive(){
   const f=G.fix;if(!f)return;const R=S.routes[S.sel],out=[];
   let h='<div class="lv"><b>'+(f.spd!=null?Math.round(f.spd)+' km/h':'-')+'</b><span>Speed</span></div>';
   if(R&&R.ev){
-    const n=nearest(R,f.lat,f.lon),left=Math.max(0,R.km-n.km),eta=Date.now()+(R.sec-R.ct[n.i])*S.pace*1000;
-    h+='<div class="lv"><b>'+Math.round(left)+' km</b><span>To go</span></div><div class="lv"><b>'+tFmt(eta)+'</b><span>ETA (no breaks)</span></div>';
+    const n=nearest(R,f.lat,f.lon),left=Math.max(0,R.km-n.km),tdel=((R.tt&&R.tt.inc)||[]).filter(t=>t.km1>=n.km).reduce((a,t)=>a+(t.delay||0),0),eta=Date.now()+((R.sec-R.ct[n.i])*S.pace+tdel)*1000;
+    h+='<div class="lv"><b>'+Math.round(left)+' km</b><span>To go</span></div><div class="lv"><b>'+tFmt(eta)+'</b><span>ETA'+(tdel>=60?' (+'+Math.round(tdel/60)+' min traffic)':' (no breaks)')+'</span></div>';
     if(n.off>0.5)out.push('<div class="warn">Off the planned route by '+n.off.toFixed(1)+' km - press "Start here, now" to re-plan</div>');
     else{
       R.events.filter(e=>e.j>e.i&&R.fine[e.i].km<=n.km&&R.fine[e.j].km>=n.km).forEach(e=>out.push('<div class="warn">Now: '+esc(e.txt)+'</div>'));
@@ -566,13 +587,74 @@ function startHere(){
   if(!S.B){setMode('B');status('Start set from GPS. Now set the END point.');}
 }
 
+/* ---------- traffic (TomTom) ---------- */
+const TTC={0:'Incident',1:'Accident',2:'Fog',3:'Dangerous conditions',4:'Rain',5:'Ice',6:'Traffic jam',7:'Lane closed',8:'Road closed',9:'Roadworks',10:'Wind',11:'Flooding',14:'Broken-down vehicle'};
+const TTM={1:'minor delay',2:'moderate delay',3:'major delay'};
+const TT_FIELDS='{incidents{type,geometry{type,coordinates},properties{id,iconCategory,magnitudeOfDelay,events{description},from,to,delay,roadNumbers}}}';
+function ttKey(){try{return localStorage.getItem('routeWeatherPlannerTT')||S.ttk||'';}catch(e){return S.ttk||'';}}
+/* A key saved on this device wins; otherwise use the server's key (Vercel TOMTOM_KEY or local server.js) via /api/tomtom. */
+const ttOn=()=>!!ttKey()||!!S.ttServer;
+function ttUrl(path,q,key){const k=key||ttKey();return k?'https://api.tomtom.com/'+path+'?key='+encodeURIComponent(k)+(q?'&'+q:''):'/api/tomtom?path='+path+(q?'&'+q:'');}
+async function ttProbe(){if(!/^https?:$/.test(location.protocol))return;try{const r=await fetch('/api/tomtom?probe=1',{cache:'no-store'});if(!r.ok)return;const j=await r.json();if(j&&j.ok){S.ttServer=true;ttLayers();if(!ttKey())ttStat('Traffic key is set on the server - nothing to paste on this device.');}}catch(e){}}
+function ttStat(m,bad){const e=$('ttStat');e.textContent=m;e.style.color=bad?'var(--bad)':'';}
+function ttErr(e){if(S.stopped||e.name==='AbortError')return;ttStat(e.status===401||e.status===403?'TomTom rejected the key. Check it in your TomTom dashboard (it is usually 32 letters and digits).':e.status===429?'TomTom free limit reached for now - try again later.':'Traffic check failed: '+e.message,true);}
+let ttFlow=null,ttInc=null;
+function ttLayers(){
+  if(!ttOn()||!S.lc)return;const u=t=>ttUrl('traffic/map/4/tile/'+t+'/{z}/{x}/{y}.png','');
+  if(!ttFlow){ttFlow=L.tileLayer(u('flow/relative0'),{maxZoom:22,opacity:0.85,attribution:'Traffic &copy; TomTom'});ttInc=L.tileLayer(u('incidents/s3'),{maxZoom:22,attribution:'Traffic &copy; TomTom'});S.lc.addOverlay(ttFlow,'Traffic flow (TomTom)');S.lc.addOverlay(ttInc,'Traffic incidents (TomTom)');}
+  else{ttFlow.setUrl(u('flow/relative0'));ttInc.setUrl(u('incidents/s3'));}
+}
+function ttBoxes(R,k0,k1){
+  const out=[];
+  const seg=(a,b)=>{let x0=180,y0=90,x1=-180,y1=-90;const i0=idxAt(R,a),i1=Math.min(R.c.length-1,idxAt(R,b)+1);
+    for(let i=i0;i<=i1;i++){const x=R.c[i][0],y=R.c[i][1];if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y;}
+    x0-=0.01;y0-=0.01;x1+=0.01;y1+=0.01;const area=(y1-y0)*111*(x1-x0)*111*Math.cos((y0+y1)/2*rad);
+    if(area>9000&&b-a>4){const m=(a+b)/2;seg(a,m);seg(m,b);}else out.push([x0,y0,x1,y1].map(v=>v.toFixed(5)).join(','));};
+  for(let k=k0;k<k1;k+=100)seg(k,Math.min(k1,k+100));
+  return out;
+}
+async function ttQuery(R,k0,k1){
+  const seen=new Map();
+  for(const bb of ttBoxes(R,k0,k1)){
+    const j=await getJSON(ttUrl('traffic/services/5/incidentDetails','bbox='+bb+'&fields='+encodeURIComponent(TT_FIELDS)+'&language=en-GB&timeValidityFilter=present'));
+    (j.incidents||[]).forEach(x=>{const p=x.properties||{},g=x.geometry||{};const id=p.id||JSON.stringify(g.coordinates).slice(0,80);if(!seen.has(id))seen.set(id,x);});
+  }
+  const out=[];
+  seen.forEach((x,id)=>{
+    const g=x.geometry||{};let pts=g.type==='Point'?[g.coordinates]:g.type==='LineString'?g.coordinates:[];if(!pts||!pts.length)return;
+    if(pts.length>30){const st=Math.ceil(pts.length/30);pts=pts.filter((_,i)=>i%st===0).concat([pts[pts.length-1]]);}
+    let a=1e9,b=-1;pts.forEach(pt=>{const n=nearest(R,pt[1],pt[0]);if(n.off<0.35){a=Math.min(a,n.km);b=Math.max(b,n.km);}});
+    if(b<0)return;const p=x.properties||{};
+    out.push({id,km0:a,km1:b,cat:p.iconCategory,mag:p.magnitudeOfDelay,delay:+p.delay||0,desc:(p.events&&p.events[0]&&p.events[0].description)||'',road:(p.roadNumbers||[]).join(', ')});
+  });
+  return out.sort((p,q)=>p.km0-q.km0);
+}
+async function ttCheck(full){
+  const R=S.routes[S.sel];if(!R||!R.ev)return ttStat('Plan a route first.',true);if(!ttOn())return ttStat('Save your TomTom key first.',true);
+  let k0=0,k1=R.km;if(!full&&G.fix){const n=nearest(R,G.fix.lat,G.fix.lon);k0=Math.max(0,n.km-2);k1=Math.min(R.km,n.km+80);}
+  ttStat(full?'Checking traffic along the route...':'Checking traffic ahead...');
+  try{
+    const inc=await ttQuery(R,k0,k1);if(S.routes[S.sel]!==R||S.stopped)return;
+    R.tt=R.tt||{inc:[]};R.tt.inc=R.tt.inc.filter(t=>t.km1<k0||t.km0>k1).concat(inc).sort((p,q)=>p.km0-q.km0);R.tt.at=Date.now();
+    compute();if(G.fix)renderLive();
+    const n=R.tt.inc.length;ttStat('Traffic checked '+tFmt(R.tt.at)+': '+(n?n+' incident'+(n===1?'':'s')+' on the route - see "What to expect".':'nothing reported on the route.'));
+  }catch(e){ttErr(e);}
+}
+function ttLive(){if(!G.on||S.stopped)return;const R=S.routes[S.sel];if(R&&R.ev&&G.fix&&ttOn()&&$('ttLive').checked&&Date.now()-(S.ttLiveAt||0)>300000){S.ttLiveAt=Date.now();ttCheck(false);}later(ttLive,20000);}
+async function ttTest(){
+  const k=$('ttKey').value.trim()||ttKey();if(!k&&!S.ttServer)return ttStat('Paste a key first.',true);ttStat(k?'Testing the key...':'Testing the server key...');
+  const c=S.A||{lat:-26.2,lng:28.05},bb=[c.lng-0.1,c.lat-0.1,c.lng+0.1,c.lat+0.1].map(v=>v.toFixed(4)).join(',');
+  try{const j=await getJSON(ttUrl('traffic/services/5/incidentDetails','bbox='+bb+'&fields='+encodeURIComponent('{incidents{type}}')+'&timeValidityFilter=present',k));
+    ttStat('Key works. '+(j.incidents||[]).length+' incident(s) near the start point right now.');}catch(e){ttErr(e);}
+}
+
 /* ---------- departure ---------- */
 function setBase(){const n=Date.now();S.base=Math.ceil(n/HALF)*HALF;}
 function toLocalInput(t){const d=new Date(t);return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())+'T'+pad(d.getHours())+':'+pad(d.getMinutes());}
 function setV(v){S.v=Math.max(0,Math.min(96,v));$('dep').value=S.v;S.dep=S.base+S.v*HALF;$('depLbl').textContent=tFmt(S.dep,true);$('depDt').value=toLocalInput(S.dep);computeSoon();}
 
 /* ---------- storage ---------- */
-function save(){try{localStorage.setItem('routeWeatherPlanner',JSON.stringify({A:S.A,B:S.B,names:S.names,pace:$('pace').value,breaks:$('breaks').checked,layer:$('layer').value,voice:$('voice').value,rate:$('rate').value,gpsSrc:$('gpsSrc').value,baud:$('baud').value,follow:$('follow').checked,alerts:$('alerts').checked}));}catch(e){}}
+function save(){try{localStorage.setItem('routeWeatherPlanner',JSON.stringify({A:S.A,B:S.B,names:S.names,pace:$('pace').value,breaks:$('breaks').checked,layer:$('layer').value,voice:$('voice').value,rate:$('rate').value,gpsSrc:$('gpsSrc').value,baud:$('baud').value,follow:$('follow').checked,alerts:$('alerts').checked,ttLive:$('ttLive').checked}));}catch(e){}}
 function load(){try{return JSON.parse(localStorage.getItem('routeWeatherPlanner')||'null');}catch(e){return null;}}
 
 /* ---------- QUIT ---------- */
@@ -611,7 +693,10 @@ const showBaud=()=>{$('baud').style.display=$('gpsSrc').value==='usb'?'':'none';
 $('gpsSrc').onchange=()=>{showBaud();save();if(G.on)gpsStop();};$('baud').onchange=save;
 $('gpsGo').onclick=()=>{if(G.on)gpsStop();else gpsStart();};
 $('gpsHere').onclick=startHere;
-$('follow').onchange=save;$('alerts').onchange=save;
+$('follow').onchange=save;$('alerts').onchange=save;$('ttLive').onchange=save;
+$('ttSave').onclick=()=>{const k=$('ttKey').value.trim();if(!k)return ttStat('Paste a key first.',true);S.ttk=k;try{localStorage.setItem('routeWeatherPlannerTT',k);}catch(e){}ttLayers();ttStat('Key saved on this device. Press "Test key" to check it.');};
+$('ttForget').onclick=()=>{S.ttk='';try{localStorage.removeItem('routeWeatherPlannerTT');}catch(e){}$('ttKey').value='';if(ttFlow){map.removeLayer(ttFlow);map.removeLayer(ttInc);S.lc.removeLayer(ttFlow);S.lc.removeLayer(ttInc);ttFlow=ttInc=null;}if(S.ttServer){ttLayers();ttStat('Key removed from this device - using the server key.');}else ttStat('Key removed from this device.');};
+$('ttTest').onclick=ttTest;$('ttGo').onclick=()=>ttCheck(true);
 $('saveTxt').onclick=saveBrief;
 $('hush').onclick=()=>{try{speechSynthesis.cancel();}catch(e){}};
 $('copy').onclick=async()=>{const t=reportText();if(!t)return status('Plan a route first.',true);try{await navigator.clipboard.writeText(t);status('Report copied to the clipboard.');}catch(e){status('Copy was blocked by the browser.',true);}};
@@ -637,8 +722,10 @@ ro.observe($('stripBox'));ro.observe(document.querySelector('.mapwrap'));
 /* ---------- start ---------- */
 setBase();
 const saved=load();
-if(saved){['rate','gpsSrc','baud'].forEach(k=>{if(saved[k])$(k).value=saved[k];});['follow','alerts'].forEach(k=>{if(saved[k]!=null)$(k).checked=saved[k];});S.voiceName=saved.voice||'';}
+if(saved){['rate','gpsSrc','baud'].forEach(k=>{if(saved[k])$(k).value=saved[k];});['follow','alerts','ttLive'].forEach(k=>{if(saved[k]!=null)$(k).checked=saved[k];});S.voiceName=saved.voice||'';}
 showBaud();loadVoices();
+if(ttKey()){$('ttKey').value=ttKey();ttLayers();ttStat('Key saved on this device. Traffic is checked when you leave within 2 hours, or press "Check traffic now".');}
+ttProbe();
 if(saved){if(saved.pace)$('pace').value=saved.pace;if(saved.breaks!=null)$('breaks').checked=saved.breaks;if(saved.layer)$('layer').value=saved.layer;}
 S.pace=+$('pace').value;S.breaks=$('breaks').checked;
 setV(0);

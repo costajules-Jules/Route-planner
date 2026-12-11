@@ -222,7 +222,7 @@ function durFmt(s){const m=Math.round(s/60);return Math.floor(m/60)+'h '+pad(m%6
 function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function later(fn,ms){const id=setTimeout(()=>{S.timers.delete(id);fn();},ms);S.timers.add(id);return id;}
 function status(m,bad){const e=$('status');e.textContent=m;e.className=bad?'bad':'';}
-async function getJSON(url){if(S.stopped)throw new Error('stopped');const c=new AbortController();S.ctrls.add(c);try{const r=await fetch(url,{signal:c.signal});if(!r.ok){const er=new Error('server said '+r.status);er.status=r.status;throw er;}return await r.json();}finally{S.ctrls.delete(c);}}
+async function getJSON(url){if(S.stopped)throw new Error('stopped');const c=new AbortController();S.ctrls.add(c);try{const r=await fetch(url,{signal:c.signal});if(!r.ok){const er=new Error('server said '+r.status);er.status=r.status;try{er.detail=(await r.text()).slice(0,300);}catch(x){}throw er;}return await r.json();}finally{S.ctrls.delete(c);}}
 function bearing(a,b){const p1=a.lat*rad,p2=b.lat*rad,dl=(b.lon-a.lon)*rad;const y=Math.sin(dl)*Math.cos(p2),x=Math.cos(p1)*Math.sin(p2)-Math.sin(p1)*Math.cos(p2)*Math.cos(dl);return (Math.atan2(y,x)/rad+360)%360;}
 function angDiff(a,b){const d=Math.abs(a-b)%360;return d>180?360-d:d;}
 const dirName=d=>['N','NE','E','SE','S','SW','W','NW'][Math.round(d/45)%8];
@@ -507,10 +507,26 @@ function loadVoices(){
 }
 try{speechSynthesis.onvoiceschanged=loadVoices;}catch(e){}
 const sayable=t=>t.replace(/ - /g,', ').replace(/ ?°C/g,' degrees').replace(/km\/h/g,'kilometres per hour').replace(/mm\/h/g,'millimetres per hour').replace(/\bkm\b/g,'kilometres').replace(/\bdeg\b/g,'degrees');
+let spkTimer=0;
+function chunkText(t){
+  const out=[];
+  t.split(/(?<=[.!?])\s+/).forEach(sn=>{
+    sn=sn.trim();if(!sn)return;
+    while(sn.length>180){let cut=sn.lastIndexOf(', ',180);if(cut<60)cut=sn.lastIndexOf(' ',180);if(cut<60)cut=180;out.push(sn.slice(0,cut+1).trim());sn=sn.slice(cut+1).trim();}
+    const last=out[out.length-1];if(last&&last.length+sn.length<140)out[out.length-1]=last+' '+sn;else if(sn)out.push(sn);
+  });
+  return out;
+}
+function stopSpeech(){try{speechSynthesis.cancel();}catch(e){}clearInterval(spkTimer);spkTimer=0;}
 function speak(t,interrupt){
   if(S.stopped||!t)return;
-  try{if(interrupt!==false)speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t),v=voices.find(x=>x.name===$('voice').value);if(v){u.voice=v;u.lang=v.lang;}u.rate=+$('rate').value;speechSynthesis.speak(u);}
-  catch(e){status('Speech is not available in this browser.',true);}
+  try{
+    if(interrupt!==false)stopSpeech();
+    const v=voices.find(x=>x.name===$('voice').value),rate=+$('rate').value;
+    chunkText(t).forEach(p=>{const u=new SpeechSynthesisUtterance(p);if(v){u.voice=v;u.lang=v.lang;}u.rate=rate;speechSynthesis.speak(u);});
+    const online=!v||v.localService===false,desktop=!/Android|iPhone|iPad/i.test(navigator.userAgent);
+    if(!spkTimer&&online&&desktop)spkTimer=setInterval(()=>{if(S.stopped||!speechSynthesis.speaking){clearInterval(spkTimer);spkTimer=0;return;}speechSynthesis.pause();speechSynthesis.resume();},9000);
+  }catch(e){status('Speech is not available in this browser.',true);}
 }
 
 /* ---------- GPS (device or USB NMEA) ---------- */
@@ -597,7 +613,13 @@ const ttOn=()=>!!ttKey()||!!S.ttServer;
 function ttUrl(path,q,key){const k=key||ttKey();return k?'https://api.tomtom.com/'+path+'?key='+encodeURIComponent(k)+(q?'&'+q:''):'/api/tomtom?path='+path+(q?'&'+q:'');}
 async function ttProbe(){if(!/^https?:$/.test(location.protocol))return;try{const r=await fetch('/api/tomtom?probe=1',{cache:'no-store'});if(!r.ok)return;const j=await r.json();if(j&&j.ok){S.ttServer=true;ttLayers();if(!ttKey())ttStat('Traffic key is set on the server - nothing to paste on this device.');}}catch(e){}}
 function ttStat(m,bad){const e=$('ttStat');e.textContent=m;e.style.color=bad?'var(--bad)':'';}
-function ttErr(e){if(S.stopped||e.name==='AbortError')return;ttStat(e.status===401||e.status===403?'TomTom rejected the key. Check it in your TomTom dashboard (it is usually 32 letters and digits).':e.status===429?'TomTom free limit reached for now - try again later.':'Traffic check failed: '+e.message,true);}
+function ttErr(e,via){
+  if(S.stopped||e.name==='AbortError')return;
+  via=via||(ttKey()?'the key saved on this device':'the server key (tomtom-key.txt, or TOMTOM_KEY on Vercel)');
+  let d='';try{const j=JSON.parse(e.detail||'');d=(j.detailedError&&j.detailedError.message)||j.errorText||j.error||(j.httpStatusCode?'':'')||'';}catch(x){d=String(e.detail||'').replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim().slice(0,140);}
+  const m=e.status===401||e.status===403?'TomTom rejected '+via+'.':e.status===429?'TomTom free limit reached for now - try again later.':e.status===503?'The local server has no TomTom key - check tomtom-key.txt is next to server.js.':e.status===404?'The server has no traffic function - restart it with the new server.js.':'Traffic check failed ('+(e.status||e.message)+').';
+  ttStat(m+(d?' TomTom says: "'+d+'"':''),true);
+}
 let ttFlow=null,ttInc=null;
 function ttLayers(){
   if(!ttOn()||!S.lc)return;const u=t=>ttUrl('traffic/map/4/tile/'+t+'/{z}/{x}/{y}.png','');
@@ -645,7 +667,7 @@ async function ttTest(){
   const k=$('ttKey').value.trim()||ttKey();if(!k&&!S.ttServer)return ttStat('Paste a key first.',true);ttStat(k?'Testing the key...':'Testing the server key...');
   const c=S.A||{lat:-26.2,lng:28.05},bb=[c.lng-0.1,c.lat-0.1,c.lng+0.1,c.lat+0.1].map(v=>v.toFixed(4)).join(',');
   try{const j=await getJSON(ttUrl('traffic/services/5/incidentDetails','bbox='+bb+'&fields='+encodeURIComponent('{incidents{type}}')+'&timeValidityFilter=present',k));
-    ttStat('Key works. '+(j.incidents||[]).length+' incident(s) near the start point right now.');}catch(e){ttErr(e);}
+    ttStat((k?'Key works':'Server key works')+'. '+(j.incidents||[]).length+' incident(s) near the start point right now.');}catch(e){ttErr(e,k?'the key in the box':'the server key');}
 }
 
 /* ---------- departure ---------- */
@@ -660,7 +682,7 @@ function load(){try{return JSON.parse(localStorage.getItem('routeWeatherPlanner'
 /* ---------- QUIT ---------- */
 function quit(){
   try{gpsStop();}catch(e){}
-  try{cancelAnimationFrame(rsz);cancelAnimationFrame(hovRaf);}catch(e){}
+  try{cancelAnimationFrame(rsz);cancelAnimationFrame(hovRaf);clearInterval(spkTimer);}catch(e){}
   if(/^(localhost|127\.0\.0\.1)$/.test(location.hostname))fetch('/quit',{method:'POST'}).catch(()=>{});
   S.stopped=true;S.ctrls.forEach(c=>{try{c.abort();}catch(e){}});S.ctrls.clear();S.timers.forEach(clearTimeout);S.timers.clear();
   if(S.raf)cancelAnimationFrame(S.raf);try{speechSynthesis.cancel();}catch(e){}
@@ -698,7 +720,7 @@ $('ttSave').onclick=()=>{const k=$('ttKey').value.trim();if(!k)return ttStat('Pa
 $('ttForget').onclick=()=>{S.ttk='';try{localStorage.removeItem('routeWeatherPlannerTT');}catch(e){}$('ttKey').value='';if(ttFlow){map.removeLayer(ttFlow);map.removeLayer(ttInc);S.lc.removeLayer(ttFlow);S.lc.removeLayer(ttInc);ttFlow=ttInc=null;}if(S.ttServer){ttLayers();ttStat('Key removed from this device - using the server key.');}else ttStat('Key removed from this device.');};
 $('ttTest').onclick=ttTest;$('ttGo').onclick=()=>ttCheck(true);
 $('saveTxt').onclick=saveBrief;
-$('hush').onclick=()=>{try{speechSynthesis.cancel();}catch(e){}};
+$('hush').onclick=stopSpeech;
 $('copy').onclick=async()=>{const t=reportText();if(!t)return status('Plan a route first.',true);try{await navigator.clipboard.writeText(t);status('Report copied to the clipboard.');}catch(e){status('Copy was blocked by the browser.',true);}};
 $('print').onclick=()=>{try{window.print();}catch(e){}};
 $('fsBtn').onclick=()=>{if(document.fullscreenElement)document.exitFullscreen().catch(()=>{});else document.documentElement.requestFullscreen().catch(()=>status('Full screen was blocked.',true));};

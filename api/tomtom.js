@@ -11,12 +11,13 @@ const ALLOWED = [
 ];
 
 module.exports = async (req, res) => {
-  const key = (process.env.TOMTOM_KEY || '').trim();
+  const m = String(process.env.TOMTOM_KEY || '').match(/[A-Za-z0-9]{20,64}/);
+  const key = m ? m[0] : '';
   const url = new URL(req.url, 'http://localhost');
 
   if (url.searchParams.get('probe')) {
     res.setHeader('Cache-Control', 'no-store');
-    res.status(key ? 200 : 503).json({ ok: !!key });
+    res.status(key ? 200 : 503).json({ ok: !!key, length: key.length, starts: key.slice(0, 4) });
     return;
   }
   if (!key) { res.status(503).json({ error: 'TOMTOM_KEY is not set in Vercel' }); return; }
@@ -30,6 +31,7 @@ module.exports = async (req, res) => {
   try {
     const r = await fetch('https://api.tomtom.com/' + path + '?' + url.searchParams.toString());
     const body = Buffer.from(await r.arrayBuffer());
+    if (r.status >= 400) console.log('TomTom said ' + r.status + ' for ' + path + ': ' + body.toString('utf8').slice(0, 200));
     res.status(r.status);
     res.setHeader('Content-Type', r.headers.get('content-type') || 'application/octet-stream');
     res.setHeader('Cache-Control', path.endsWith('.png') ? 'public, max-age=60' : 'no-store');
